@@ -1,0 +1,66 @@
+<Window x:Class="WindowAnchor.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="WindowAnchor  ·  虚拟桌面"
+ Icon="Resources/windowanchor.ico" FontFamily="Microsoft YaHei UI" Foreground="{DynamicResource Ink}" FontSize="13"
+ Width="720" Height="750" MinWidth="600" MinHeight="590" Background="{DynamicResource Canvas}" Language="zh-CN"
+ WindowStartupLocation="CenterScreen" UseLayoutRounding="True" SourceInitialized="OnSourceInitialized" StateChanged="OnStateChanged">
+ <Grid Margin="24,20,24,18">
+  <Grid.RowDefinitions>
+   <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/>
+   <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+  </Grid.RowDefinitions>
+  <DockPanel>
+   <Border Width="44" Height="44" Background="{DynamicResource Highlight}" CornerRadius="10" Margin="0,0,14,0">
+    <Path Width="25" Height="22" Stretch="Uniform" Stroke="{DynamicResource Accent}" StrokeThickness="1.8"
+          StrokeLineJoin="Round" Data="M1,1 H23 V16 H1 Z M8,20 H16 M12,16 V20 M10,1 V16"/>
+   </Border>
+   <StackPanel>
+    <TextBlock Text="虚拟桌面布局" FontWeight="Bold" FontSize="21"/>
+    <TextBlock x:Name="Saved" Foreground="{DynamicResource Dim}" Margin="0,3,0,0"/>
+   </StackPanel>
+  </DockPanel>
+  <DockPanel Grid.Row="1" Margin="0,20,0,9">
+   <Button DockPanel.Dock="Right" Padding="12,4" MinHeight="29" Click="RefreshClick" Content="刷新窗口"/>
+   <TextBlock x:Name="Summary" FontWeight="SemiBold" FontSize="14" Text="当前桌面"/>
+  </DockPanel>
+  <Border Grid.Row="2" Background="{DynamicResource Card}" CornerRadius="9" BorderBrush="{DynamicResource Border}" BorderThickness="1" Padding="5">
+   <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <StackPanel x:Name="Rows"/>
+   </ScrollViewer>
+  </Border>
+  <Border Grid.Row="3" Padding="16,13" Background="{DynamicResource Card}" BorderBrush="{DynamicResource Border}" BorderThickness="1"
+          CornerRadius="9" Margin="0,14,0,0">
+   <StackPanel>
+    <DockPanel Margin="0,0,0,6">
+     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+      <TextBlock Text="最长等待" FontSize="12" Margin="0,0,9,0" Foreground="{DynamicResource Dim}"/>
+      <ComboBox x:Name="Delay" Width="90" Height="28" SelectionChanged="DelayChanged"
+                AutomationProperties.Name="等待自启动窗口的最长时间"/>
+     </StackPanel>
+     <TextBlock Text="启动与外观" FontSize="14" FontWeight="SemiBold"/>
+    </DockPanel>
+    <Grid>
+     <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="42"/><ColumnDefinition/></Grid.ColumnDefinitions>
+     <Grid.RowDefinitions><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+     <CheckBox x:Name="Auto" Content="开机自启动" Style="{StaticResource Switch}" Click="AutoClick"
+               ToolTip="登录 Windows 后自动运行，有布局时自动恢复"/>
+     <CheckBox x:Name="Minimize" Grid.Column="2" Content="启动时最小化到托盘" Style="{StaticResource Switch}"
+               Click="PreferenceClick" ToolTip="适用于双击程序和登录自启动。单击托盘图标可打开主窗口"/>
+     <CheckBox x:Name="ExitAfter" Grid.Row="1" Content="工作区初始化完成后退出" Style="{StaticResource Switch}"
+               Click="PreferenceClick" ToolTip="自动恢复和立即恢复切到桌面 2 后退出。关闭后程序继续运行"/>
+     <CheckBox x:Name="Dark" Grid.Row="1" Grid.Column="2" Content="暗色模式" Style="{StaticResource Switch}" Click="PreferenceClick"/>
+    </Grid>
+    <TextBlock Margin="0,6,0,0" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource Dim}"
+      Text="登录后等待自启动应用，只整理已打开的窗口，最后切到桌面 2。"/>
+   </StackPanel>
+  </Border>
+  <TextBlock x:Name="Status" Grid.Row="4" TextWrapping="Wrap" Foreground="{DynamicResource Dim}" Margin="1,12,1,12"
+             FontSize="12" MaxHeight="54"/>
+  <DockPanel Grid.Row="5">
+   <Button DockPanel.Dock="Right" x:Name="Save" Click="SaveClick" Content="保存当前布局"
+           Background="{DynamicResource Primary}" BorderBrush="{DynamicResource Primary}" Foreground="{DynamicResource OnPrimary}"/>
+   <Button DockPanel.Dock="Right" Margin="0,0,10,0" x:Name="Apply" Click="ApplyClick" Content="立即恢复"/>
+   <TextBlock Text="仅保存勾选的窗口" Foreground="{DynamicResource Dim}" FontSize="12"/>
+  </DockPanel>
+ </Grid>
+</Window>
+

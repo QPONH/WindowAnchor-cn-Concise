@@ -1,147 +1,37 @@
-# WindowAnchor ⚓
+# WindowAnchor 精简版
 
-WindowAnchor is a Windows 11 workspace manager that restores more than window rectangles. It saves
-application placement together with supported files, browser sessions, File Explorer tabs, Windows
-Terminal tabs, and virtual-desktop membership.
+面向 Windows 10 的虚拟桌面布局恢复工具。保存一次布局，登录后自动将已打开的窗口移回对应桌面，恢复位置、大小和显示状态，最后切到桌面 2。
 
-[![GitHub release](https://img.shields.io/github/v/release/marvintrvl/WindowAnchor)](https://github.com/marvintrvl/WindowAnchor/releases/latest)
+基于 [marvintrvl/WindowAnchor](https://github.com/marvintrvl/WindowAnchor) 精简并汉化。适合已有一批开机自启动应用、每天都要用 `Win + Tab` 整理窗口的人。程序只整理窗口，不会启动或关闭其他应用。
 
-The release badge and every download link in this README always point to the latest GitHub release.
+**运行环境**　Windows 10 x64，系统内部版本 19041–19045。已在 22H2（19045）上测试。单文件版可直接运行。
 
-![Saved workspace management](docs/screenshots/settings_saved_workspaces.png)
+## 第一次使用
 
-## Highlights
+1. 把 `WindowAnchor.exe` 放到固定目录，双击打开。
+2. 按 `Win + Tab` 创建桌面、分配窗口，再把各个窗口摆到合适的位置，按需最大化或最小化。
+3. 回到程序，点“刷新窗口”，勾选要恢复的窗口，点“保存当前布局”。只保留一套布局，再次保存会替换旧布局。
+4. 打开“开机自启动”。想让整个过程在后台完成，再打开“启动时最小化到托盘”和“工作区初始化完成后退出”。
 
-- Save selected windows across multiple monitors and Windows virtual desktops.
-- Restore exact or adapted DPI-aware placement when monitor geometry changes.
-- Reopen supported documents, folders, VS Code workspaces, browser sessions, Explorer tabs, and
-  Terminal tabs.
-- Recreate missing virtual desktops and return existing or launched apps to their saved desktop.
-- Review ambiguous matches before restore; one live window is never assigned to two saved entries.
-- Choose Repair, Move Existing, Resume, Launch Fresh, Exact Switch, or Preview Only.
-- Keep optional recovery checkpoints and undo destructive workspace switches.
-- Diagnose each restore with privacy-redacted, per-entry results.
-- Recover layouts after temporary resolution or docking changes.
-- Run as a self-contained tray application with configurable hotkeys and startup behavior.
+想先试一次，可以点“立即恢复”。它会直接使用上次保存的布局，跳过登录等待。
 
-WindowAnchor uses app adapters where Windows has no generic session API. Current adapters cover
-Chromium browser sessions and PWAs, Firefox, File Explorer, Windows Terminal, VS Code, ATLauncher,
-and normal Win32 applications.
+## 登录后会发生什么
 
-## Quick start
+- 程序等待其他应用自行启动。“最长等待”默认 30 秒，窗口都就绪后会提前整理。加载较慢时可调长等待时间。
+- 按 `Win + Tab` 中的桌面顺序分配窗口。缺少的桌面会自动补齐，至少保留两个桌面。不会删除多余桌面或修改桌面名称。
+- 跳过未打开或无法区分的窗口。整理完毕后切到桌面 2。若有窗口打开太晚，可以再点“立即恢复”。
 
-1. Download `WindowAnchor-v<version>.exe` from the
-   [latest release](https://github.com/marvintrvl/WindowAnchor/releases/latest) and verify it with
-   that release's `SHA256SUMS.txt`.
-2. Run the executable. WindowAnchor stays in the notification area.
-3. Right-click its tray icon and choose **Save Workspace**.
-4. Select the windows to include, name the workspace, and save it.
-5. Restore it from the tray, Settings, or a configured hotkey.
+## 启动与外观
 
-The in-app **Help & Guide** explains restore modes, entry policies, checkpoints, browser support,
-privacy, and operational limits.
+以下开关更改后立即保存，无需重新保存布局。
 
-![Workspace actions in the system tray](docs/screenshots/tray_workspace_actions.png)
+- **开机自启动**　登录 Windows 后自动运行。移动 EXE 后，请在新位置重新开启此项。若登录时没有运行，请检查任务管理器的“启动”页。删除程序前请先关闭此项。
+- **启动时最小化到托盘**　手动打开和登录启动时都隐藏主窗口。单击时钟旁的船锚图标，或再次双击 EXE，即可显示主窗口。右键托盘图标可退出。
+- **工作区初始化完成后退出**　自动或手动恢复后，确认已到桌面 2 就退出。想让程序常驻，请关闭此项。
+- **暗色模式**　在浅色和深色界面之间切换。
 
-## Session integrations
+## 版本与许可
 
-### File Explorer
+v1.9.1 修复了部分应用重启后无法匹配窗口的问题。登录时若虚拟桌面或显示器尚未就绪，程序会在等待时间内重试。可继续使用 v1.9.0 的布局和设置。
 
-With **Save open files** enabled, each Explorer window retains its folder tabs and active tab.
-Restore adds only missing tab occurrences to the assigned window, preserves unrelated tabs, and
-does not duplicate tabs on repeated restores.
-
-### Windows Terminal
-
-Windows Terminal does not expose every live tab's profile and current directory to external apps.
-WindowAnchor therefore combines accessibility discovery with an optional PowerShell prompt hook.
-
-Download `WindowAnchor-Terminal-Integration-<version>.ps1` from the matching release, place it in a
-stable folder, and add this line at the end of the PowerShell profile used by the Terminal tab:
-
-```powershell
-. 'C:\path\to\WindowAnchor.Terminal.ps1'
-```
-
-Open that profile with `notepad $PROFILE`, then restart the tab. A short `[WA:...]` title marker
-indicates tracking is active. Windows PowerShell and PowerShell 7 use separate profile files.
-
-When saving, keep **Save open files** enabled and use **Configure Terminal tabs** to review the
-left-to-right profile and directory list. Untracked cmd, WSL, and non-PowerShell tabs need manual
-values. WindowAnchor restores profiles, starting directories, tab order, and active selection; it
-does not restore command history, running programs, split panes, or arbitrary shell state.
-
-Removing the profile line disables future tracking. Existing workspaces created by the earlier
-prototype should be recaptured.
-
-### Browser connectors
-
-The Chromium connector is available from the
-[Chrome Web Store](https://chromewebstore.google.com/detail/windowanchor-browser-conn/liiklnjpifhhmjncifbjjfgplonkkinh).
-Use **Settings > Browser Integration > Set Up Chrome** to register the native host.
-
-The Mozilla-signed [WindowAnchor Browser Connector for Firefox](https://addons.mozilla.org/en-US/firefox/addon/windowanchor-browser-connector/)
-is available from Firefox Add-ons. Use **Settings > Browser Integration > Set Up Firefox** to
-register the native host and open the listing. The source and development package remain in
-[`firefox-extension/`](firefox-extension/).
-
-Browser capture excludes private/incognito windows, cookies, passwords, page contents, and general
-history. Exact tab reuse stays inside the opaque local browser profile that captured the session.
-
-## Virtual desktops
-
-When more than one Windows virtual desktop exists, Save Workspace groups applications by desktop
-and monitor. Restore recreates missing desktops in saved order and returns matched or newly launched
-windows to their assigned desktop.
-
-This capability uses build-selected private Windows Shell interfaces on supported Windows 11
-builds because Microsoft's public API cannot recreate desktop topology or reliably move another
-process's window. Failures are isolated: WindowAnchor does not delete extra desktops, switch the
-visible desktop, or make a window inaccessible. Applications running with higher privileges may
-reject geometry changes even when their virtual-desktop move succeeds; that is reported as a
-non-fatal warning.
-
-## Safety and privacy
-
-- Password managers and private browser windows are excluded by default.
-- Restore plans revalidate windows and launch targets before mutation.
-- Exact Switch and Undo require a durable checkpoint; routine checkpoints remain optional.
-- Window closing uses normal close requests and never force-terminates applications.
-- Diagnostic exports redact paths, titles, URLs, workspace names, identifiers, and command lines.
-- Workspace data stays under `%AppData%\WindowAnchor` unless the user explicitly exports it.
-
-See [privacy-policy.md](privacy-policy.md) for the complete privacy statement.
-
-## Known limits
-
-WindowAnchor cannot generically restore application-internal state that the application or Windows
-does not expose. Examples include unsaved editor buffers, shell history, Terminal split panes,
-arbitrary dialog state, and proprietary project state. Elevated applications may reject normal
-window geometry changes from the unelevated app.
-
-## Build and contribute
-
-Prerequisite: .NET 8 SDK.
-
-```powershell
-dotnet test WindowAnchor.sln --configuration Release
-dotnet publish src/WindowAnchor/WindowAnchor.csproj -c Release -r win-x64 `
-  --self-contained true -p:PublishSingleFile=true -p:PublishReadyToRun=true
-```
-
-See [build.md](build.md) for release packaging and [CONTRIBUTING.md](CONTRIBUTING.md) before opening
-a pull request.
-
-## Documentation
-
-- [Roadmap](Roadmap.md)
-- [Architecture](docs/architecture.md)
-- [Implementation and verification status](docs/implementation-status.md)
-- [Browser integration](docs/browser-integration.md)
-- [Workspace import and export](docs/workspace-import-export.md)
-- [Restore simulation](docs/restore-simulation.md)
-- [Changelog](CHANGELOG.md)
-
-## License
-
-WindowAnchor is licensed under the [MIT License](LICENSE).
+本项目沿用原项目的 [MIT 许可证](LICENSE)。

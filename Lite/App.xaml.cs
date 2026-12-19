@@ -22,7 +22,6 @@ public partial class App : Application
         bool login = e.Args is ["--login"];
         try
         {
-            if (login && !LocalStore.Registered()) { Shutdown(); return; }
             showRequest = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\WindowAnchorLite.Show");
             gate = new Mutex(true, @"Local\WindowAnchorLite.Layout", out bool first);
             if (!first)
@@ -31,24 +30,26 @@ public partial class App : Application
                 Shutdown();
                 return;
             }
+            LocalStore.StartupTrace(login ? "登录启动" : "手动启动", login, reset: true);
             try { Options = Preferences.Read(LocalStore.SettingsPath); }
             catch (Exception) { notice = "设置读取失败，已使用默认设置。请重新选择所需选项。"; }
-            Theme.Apply(Options.Dark);
-            tray = new Tray(() => Dispatcher.InvokeAsync(ShowEditor), () => Dispatcher.InvokeAsync(() => Shutdown()));
-            tray.SetDark(Options.Dark);
             listener = ThreadPool.RegisterWaitForSingleObject(showRequest, (_, _) =>
             {
                 if (!Dispatcher.HasShutdownStarted) Dispatcher.InvokeAsync(ShowEditor);
             }, null, Timeout.Infinite, false);
 
             Layout? layout = null;
-            if (login)
-            {
-                try { layout = LocalStore.Load(); }
-                catch (Exception ex) { notice = Describe(ex); LocalStore.Report(notice); }
-            }
-            if (!Options.StartInTray) ShowEditor();
-            if (layout != null) await RestoreLayout(layout, true);
+            try { layout = LocalStore.Load(); }
+            catch (Exception ex) { notice = Describe(ex); LocalStore.Report(notice); }
+            Task startup = layout != null
+                ? RestoreLayout(layout, login, exitAfter: login)
+                : OpenDesktopAtStartup(login);
+            tray = new Tray(() => Dispatcher.InvokeAsync(ShowEditor), () => Dispatcher.InvokeAsync(() => Shutdown()));
+            tray.SetDark(Options.Dark);
+            tray.Busy(working);
+            if (!login) LocalStore.UpgradeStartup();
+            await startup;
+            if (!Options.StartInTray && editor == null && !Dispatcher.HasShutdownStarted) ShowEditor();
         }
         catch (Exception ex)
         {
@@ -56,6 +57,21 @@ public partial class App : Application
             if (login) LocalStore.Report(message);
             else MessageBox.Show(message, "WindowAnchor", MessageBoxButton.OK, MessageBoxImage.Warning);
             Shutdown(1);
+        }
+    }
+
+    private async Task OpenDesktopAtStartup(bool login)
+    {
+        try
+        {
+            await Restore.OpenDesktopAtStartup(Options.StartupDesktop);
+            LocalStore.StartupTrace($"已确认桌面 {Options.StartupDesktop}", login);
+        }
+        catch (Exception ex)
+        {
+            notice = Describe(ex);
+            LocalStore.StartupTrace("切换失败 " + notice, login);
+            LocalStore.Report(notice);
         }
     }
 
@@ -73,6 +89,7 @@ public partial class App : Application
         if (Dispatcher.HasShutdownStarted) return;
         if (editor == null)
         {
+            Theme.Apply(Options.Dark);
             editor = new MainWindow();
             MainWindow = editor;
             editor.Closed += (_, _) => Shutdown();
@@ -97,23 +114,25 @@ public partial class App : Application
         if (!working) notice = null;
     }
 
-    internal async Task RestoreLayout(Layout layout, bool login)
+    internal async Task RestoreLayout(Layout layout, bool login, bool exitAfter = true)
     {
         if (working) return;
         working = true;
-        notice = login ? "正在等待自启动应用，随后将整理窗口并切到桌面 2。" : "正在整理窗口，完成后将切到桌面 2。";
+        notice = $"正在整理窗口，切到桌面 {Options.StartupDesktop} 前后都会归位。";
         editor?.DisplayState(true, notice);
         tray?.Busy(true);
         bool exit = false;
         try
         {
-            var result = await Restore.Run(layout, login);
+            var result = await Restore.Run(layout, login, Options.StartupDesktop,
+                message => LocalStore.StartupTrace(message, login));
             notice = result.ToString();
-            exit = Options.ShouldExit(result.OnSecond);
+            exit = exitAfter && Options.ShouldExit(result.Switched);
         }
         catch (Exception ex) { notice = Describe(ex); }
         finally
         {
+            LocalStore.StartupTrace(notice!, login);
             LocalStore.Report(notice!);
             working = false;
             tray?.Busy(false);

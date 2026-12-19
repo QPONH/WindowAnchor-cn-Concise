@@ -3,14 +3,14 @@ using System.Runtime.InteropServices;
 
 namespace WindowAnchor.Services;
 
-internal sealed record RestoreResult(int Total, int Matched, int Verified, bool OnSecond)
+internal sealed record RestoreResult(int Total, int Matched, int Verified, bool Switched, int TargetDesktop)
 {
     public override string ToString()
     {
         string result = $"已恢复 {Verified}/{Total} 个窗口";
         if (Matched < Total) result += $"，跳过 {Total - Matched} 个未打开或匹配不明确的窗口";
         if (Matched > Verified) result += $"，{Matched - Verified} 个窗口未能验证";
-        return result + (OnSecond ? "。当前为桌面 2。" : "。切换到桌面 2 失败。");
+        return result + (Switched ? $"。已切到桌面 {TargetDesktop}。" : $"。切换到桌面 {TargetDesktop} 失败。");
     }
 }
 
@@ -20,110 +20,218 @@ internal static class Restore
         login && elapsed.TotalSeconds < limit &&
         error is COMException or ShellNotReadyException or InvalidCastException;
 
-    // 登录时只观察，不在自启动程序陆续创建窗口时争夺焦点。
-    public static async Task<RestoreResult> Run(Layout layout, bool login)
+    public static async Task<RestoreResult> Run(Layout layout, bool login, int targetDesktop,
+        Action<string>? trace = null)
     {
         LocalStore.Validate(layout);
-        var timer = Stopwatch.StartNew();
-        string? previous = null;
-        var unchanged = TimeSpan.Zero;
+        var startup = Stopwatch.StartNew();
+        var batch = new LoginBatch(layout.Windows);
+        using var arrival = login ? new WindowArrival() : null;
+        bool switched;
         while (true)
         {
             try
             {
                 var shell = new DesktopShell();
-                var capture = Windows.Read(shell);
-                var matched = Assignment.Match(layout.Windows, capture.Windows);
-                if (login && timer.Elapsed.TotalSeconds < layout.WaitSeconds)
+                shell.EnsureCount(Math.Max(layout.Desktops.Length, targetDesktop));
+                // 第一轮只转移已有窗口。跳过启动画面，不等应用到齐，也不激活窗口。
+                var first = Assignment.Match(layout.Windows, Windows.Find(shell, batch.Wanted()), requireTitle: true);
+                foreach (var (slot, live) in first)
+                    MoveTo(shell, live, shell.Order[layout.Windows[slot].DeskIndex]);
+                trace?.Invoke($"切换前匹配 {first.Count}/{layout.Windows.Length} 个窗口，目标桌面 {targetDesktop}");
+                switched = await SwitchToDesktop(shell, targetDesktop);
+                if (!switched && login && startup.Elapsed.TotalSeconds < 30)
+                    throw new ShellNotReadyException("正在等待桌面切换。");
+                break;
+            }
+            catch (Exception ex) when (CanRetry(ex, login, startup.Elapsed, 30))
+            {
+                await Task.Delay(250);
+            }
+        }
+
+        trace?.Invoke(switched ? $"已切到桌面 {targetDesktop}，开始第二轮" : "未能确认切换，继续归位");
+        // 切换后所有槽位重新匹配。后台等待从这里计时，Explorer 初始化不占用等待时间。
+        var timer = Stopwatch.StartNew();
+        int limit = login ? layout.WaitSeconds * 1000 : 1200;
+        var lastStatus = new string?[layout.Windows.Length];
+        void Report(int slot, string state)
+        {
+            if (lastStatus[slot] == state) return;
+            lastStatus[slot] = state;
+            var saved = layout.Windows[slot];
+            trace?.Invoke($"{saved.App.Process} → 桌面 {saved.DeskIndex + 1}  {state}");
+        }
+
+        while (true)
+        {
+            try
+            {
+                var shell = new DesktopShell();
+                shell.EnsureCount(Math.Max(layout.Desktops.Length, targetDesktop));
+                bool final = timer.ElapsedMilliseconds >= limit;
+                var destinations = ResolveDesktops(layout.Desktops, shell.Order);
+                batch.Recheck(timer.ElapsedMilliseconds, (slot, live) =>
+                    shell.DesktopOf(live.Raw) == destinations[layout.Windows[slot].DeskIndex]);
+
+                var found = batch.Done.Count == layout.Windows.Length ? [] : Windows.Find(shell, batch.Wanted());
+                var next = batch.Select(found, timer.ElapsedMilliseconds, final);
+                if (next.Count != 0)
                 {
-                    var key = string.Join(";", Windows.Screens()) + "|" + string.Join(";",
-                        matched.OrderBy(p => p.Key).Select(p => $"{p.Key}={p.Value.Raw.Hwnd}"));
-                    if (key != previous) { previous = key; unchanged = timer.Elapsed; }
-                    if (matched.Count != layout.Windows.Length || timer.Elapsed.TotalSeconds < 6 ||
-                        (timer.Elapsed - unchanged).TotalSeconds < 3)
+                    var verified = new HashSet<int>();
+                    var previous = shell.Current;
+                    await Arrange(shell, layout, next, verified, quick: true);
+                    var misplaced = next.Where(p => !verified.Contains(p.Key) &&
+                        shell.DesktopOf(p.Value.Raw) != destinations[layout.Windows[p.Key].DeskIndex])
+                        .Select(p => p.Key).ToHashSet();
+                    batch.Record(next, verified, final, timer.ElapsedMilliseconds, misplaced);
+                    foreach (var (slot, live) in next)
                     {
-                        await Task.Delay(1500);
-                        continue;
+                        if (verified.Contains(slot))
+                        {
+                            Report(slot, Assignment.SameTitle(layout.Windows[slot].App, live.Item.App)
+                                ? "已验证桌面、位置和状态" : "唯一窗口匹配，已验证桌面、位置和状态");
+                        }
+                        else if (!Windows.Visible(live)) Report(slot, "窗口已关闭或隐藏");
+                        else if (shell.DesktopOf(live.Raw) == destinations[layout.Windows[slot].DeskIndex])
+                            Report(slot, "桌面正确，位置或状态未确认");
+                        else Report(slot, "移动未生效");
                     }
+
+                    // 仅纠正本轮操作触发的跳转，避免后台等待时把用户切回去。
+                    if (switched && previous == shell.Order[targetDesktop - 1] && shell.Current != previous &&
+                        next.Values.Any(w => w.Raw.Hwnd == WindowAnchor.Native.NativeMethodsWindow.GetForegroundWindow()))
+                        switched = await SwitchToDesktop(shell, targetDesktop);
                 }
-                // 缺少的桌面追加到末尾，保留用户自行新建的其他桌面。
-                shell.EnsureCount(Math.Max(2, layout.Desktops.Length));
-                matched = Assignment.Match(layout.Windows, Windows.Read(shell).Windows);
-                int verified = await Arrange(shell, layout, matched);
-                bool switched = await FinishOnSecond(shell);
-                return new RestoreResult(layout.Windows.Length, matched.Count, verified, switched);
+
+                if (final || (batch.Done.Count == layout.Windows.Length && (!login || batch.Settled)))
+                {
+                    for (int i = 0; i < layout.Windows.Length; i++)
+                    {
+                        if (batch.Done.ContainsKey(i)) continue;
+                        bool seen = found.Any(w => string.Equals(w.Item.App.Process, layout.Windows[i].App.Process,
+                            StringComparison.OrdinalIgnoreCase));
+                        Report(i, seen ? "没有可唯一匹配的窗口" : "等待结束，未检测到可用窗口");
+                    }
+                    return new RestoreResult(layout.Windows.Length, batch.Done.Count, batch.Verified, switched, targetDesktop);
+                }
+
+                int interval = login && batch.Settled ? 450 : 180;
+                int delay = (int)Math.Clamp(limit - timer.ElapsedMilliseconds, 0, interval);
+                if (arrival != null) await arrival.Wait(delay);
+                else await Task.Delay(delay);
             }
             catch (Exception ex) when (CanRetry(ex, login, timer.Elapsed, layout.WaitSeconds))
             {
-                previous = null;
-                await Task.Delay(1500);
+                await Task.Delay(200);
             }
         }
     }
 
-    internal static async Task<bool> FinishOnSecond(DesktopShell shell)
+    internal static async Task<bool> SwitchToDesktop(DesktopShell shell, int targetDesktop)
     {
-        // SetWindowPlacement may activate a background window asynchronously.
-        // Let activation settle before doing the final switch, then verify the actual GUID.
-        await Task.Delay(450);
         for (int attempt = 0; attempt < 2; attempt++)
         {
-            shell.SwitchToSecond();
-            await Task.Delay(650);
-            if (shell.Current == shell.Order[1]) return true;
+            shell.SwitchTo(targetDesktop);
+            foreach (int delay in new[] { 120, 200, 350 })
+            {
+                await Task.Delay(delay);
+                if (shell.Current == shell.Order[targetDesktop - 1]) return true;
+            }
         }
         return false;
     }
 
-    internal static async Task<int> Arrange(DesktopShell shell, Layout layout, Dictionary<int, Live> matched)
+    // 桌面序号对应 Win + Tab 的顺序。Windows 重新创建或调整桌面时 GUID 可能变化。
+    internal static Guid[] ResolveDesktops(Desk[] saved, IReadOnlyList<Guid> order)
+    {
+        if (order.Count < saved.Length)
+            throw new ShellNotReadyException("桌面数量尚未补齐。");
+        return order.Take(saved.Length).ToArray();
+    }
+
+    internal static async Task OpenDesktopAtStartup(int targetDesktop)
+    {
+        var timer = Stopwatch.StartNew();
+        while (true)
+        {
+            try
+            {
+                var shell = new DesktopShell();
+                if (await SwitchToDesktop(shell, targetDesktop)) return;
+                throw new ShellNotReadyException($"暂时无法切到桌面 {targetDesktop}。");
+            }
+            catch (Exception ex) when (CanRetry(ex, true, timer.Elapsed, 30))
+            {
+                await Task.Delay(300);
+            }
+        }
+    }
+
+    private static void MoveTo(DesktopShell shell, Live live, Guid desktop)
+    {
+        if (!Windows.Valid(live)) return;
+        var w = live.Raw;
+        if (DesktopShell.HasOwner(w))
+        {
+            try { shell.Move(w.TaskProxyOwnerHwnd, desktop); }
+            catch (Exception ex) when (ex is COMException or InvalidOperationException or UnauthorizedAccessException) { }
+        }
+        try
+        {
+            if (shell.DesktopOf(w) != desktop) shell.Move(w.Hwnd, desktop);
+        }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            // 应用启动中可能尚未注册视图，由归属回读判断是否重试。
+        }
+    }
+
+    internal static async Task<int> Arrange(DesktopShell shell, Layout layout, Dictionary<int, Live> matched,
+        HashSet<int>? verified = null, bool quick = false)
     {
         var screens = Windows.Screens();
+        var desktops = ResolveDesktops(layout.Desktops, shell.Order);
         var targets = matched.Select(kv => (
-            Live: kv.Value,
-            Desktop: shell.Order[layout.Windows[kv.Key].DeskIndex],
+            Slot: kv.Key, Live: kv.Value,
+            Desktop: desktops[layout.Windows[kv.Key].DeskIndex],
             Position: Windows.Adapt(layout.Windows[kv.Key].Position, screens))).ToArray();
 
-        foreach (int delay in new[] { 400, 800, 1200 })
+        foreach (int delay in quick ? new[] { 120 } : new[] { 120, 350, 800 })
         {
             bool placed = false;
             foreach (var t in targets)
             {
                 if (!Windows.Valid(t.Live)) continue;
-                // Applying maximize after moving can pull the user across desktops.
+                // 非激活方式调整窗口时，先移走再设位置，减少窗口在默认桌面停留的时间。
+                // 最大化可能激活窗口，先应用状态再将其送往目标桌面。
+                if (t.Position.Show != 3) MoveTo(shell, t.Live, t.Desktop);
                 if (!Windows.Same(Windows.ReadPlacement(t.Live.Raw.Hwnd), t.Position))
                     placed |= Windows.Place(t.Live, t.Position);
             }
-            if (placed) await Task.Delay(250);
+            if (placed) await Task.Delay(120);
             foreach (var t in targets)
             {
-                if (!Windows.Valid(t.Live)) continue;
-                var w = t.Live.Raw;
-                try
-                {
-                    if (DesktopShell.HasOwner(w))
-                    {
-                        try { shell.Move(w.TaskProxyOwnerHwnd, t.Desktop); }
-                        catch (COMException) { }
-                        catch (InvalidOperationException) { }
-                    }
-                    if (shell.DesktopOf(w) != t.Desktop) shell.Move(w.Hwnd, t.Desktop);
-                }
-                catch (COMException) { }
-                catch (InvalidOperationException) { }
+                MoveTo(shell, t.Live, t.Desktop);
             }
             if (targets.Length == 0) return 0;
             await Task.Delay(delay);
+            verified?.Clear();
             int count = 0;
             foreach (var t in targets)
             {
                 try
                 {
                     if (Windows.Valid(t.Live) && shell.DesktopOf(t.Live.Raw) == t.Desktop &&
-                        Windows.Same(Windows.ReadPlacement(t.Live.Raw.Hwnd), t.Position)) count++;
+                        Windows.Same(Windows.ReadPlacement(t.Live.Raw.Hwnd), t.Position))
+                    {
+                        verified?.Add(t.Slot);
+                        count++;
+                    }
                 }
                 catch (COMException) { }
             }
-            if (count == targets.Length || delay == 1200) return count;
+            if (quick || count == targets.Length || delay == 800) return count;
         }
         return 0;
     }

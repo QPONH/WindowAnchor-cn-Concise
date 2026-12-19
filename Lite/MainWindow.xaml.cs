@@ -9,7 +9,7 @@ namespace WindowAnchor;
 public partial class MainWindow : Window
 {
     private readonly Dictionary<(nint, uint), CheckBox> selection = new();
-    private static readonly int[] Seconds = [10, 20, 30, 45, 60, 90, 120];
+    private static readonly int[] Seconds = [5, 10, 15, 20, 30, 45, 60, 90, 120];
     private Layout? layout;
     private bool ready, restoring;
 
@@ -23,8 +23,13 @@ public partial class MainWindow : Window
         MaxHeight = Math.Max(MinHeight, SystemParameters.WorkArea.Height - 12);
         try { layout = LocalStore.Load(); }
         catch (Exception ex) { initialMessage = App.Describe(ex); }
-        Delay.SelectedIndex = Math.Max(0, Array.IndexOf(Seconds, layout?.WaitSeconds ?? 30));
-        Auto.IsChecked = LocalStore.Registered();
+        Delay.SelectedIndex = Math.Max(0, Array.IndexOf(Seconds, layout?.WaitSeconds ?? 45));
+        bool fast = LoginTask.Enabled(out bool missingFile);
+        Auto.IsChecked = fast || LocalStore.RunEnabled();
+        StartupHint(fast);
+        if (missingFile && Auto.IsChecked != true)
+            Auto.Content = "开机自启动（原文件缺失）";
+        SetDesktopChoices(0);
         SyncOptions();
         ready = true;
         UpdateHeader();
@@ -43,13 +48,19 @@ public partial class MainWindow : Window
         ExitAfter.IsChecked = Host.Options.ExitAfterRestore;
         Minimize.IsChecked = Host.Options.StartInTray;
         Dark.IsChecked = Host.Options.Dark;
+        DefaultDesktop.SelectedIndex = Host.Options.StartupDesktop - 1;
     }
 
     private void PreferenceClick(object sender, RoutedEventArgs e)
     {
         try
         {
-            Host.SetOptions(new Preferences(ExitAfter.IsChecked == true, Minimize.IsChecked == true, Dark.IsChecked == true));
+            Host.SetOptions(Host.Options with
+            {
+                ExitAfterRestore = ExitAfter.IsChecked == true,
+                StartInTray = Minimize.IsChecked == true,
+                Dark = Dark.IsChecked == true
+            });
             Status.Text = sender == Minimize && Host.Options.StartInTray
                 ? "下次启动时将隐藏主窗口。单击托盘图标或再次打开程序即可显示。"
                 : "设置已保存。";
@@ -71,7 +82,7 @@ public partial class MainWindow : Window
         Saved.Text = layout == null ? "先用 Win + Tab 摆好窗口，再保存布局。" :
             $"已保存  {layout.Desktops.Length} 个桌面  ·  {layout.Windows.Length} 个窗口  ·  {layout.SavedAt.ToLocalTime():MM-dd HH:mm}";
         Apply.IsEnabled = layout != null;
-        Delay.IsEnabled = Auto.IsChecked == true;
+        Delay.IsEnabled = true;
 
     }
 
@@ -82,6 +93,7 @@ public partial class MainWindow : Window
         {
             var shell = new DesktopShell();
             var capture = Services.Windows.Read(shell);
+            SetDesktopChoices(capture.Desktops.Length);
             var previous = selection.ToDictionary(p => p.Key, p => p.Value.IsChecked == true);
             selection.Clear();
             Rows.Children.Clear();
@@ -93,7 +105,7 @@ public partial class MainWindow : Window
                 string label = $"桌面 {index + 1}";
                 if (desk.Name != label) label += "   " + desk.Name;
                 if (desk.Id == current) label += "  ·  当前";
-                if (index == 1) label += "  ·  恢复后停留";
+                if (index == Host.Options.StartupDesktop - 1) label += "  ·  默认桌面";
                 var group = capture.Windows.Where(w => w.Item.DeskIndex == index).ToList();
                 if (group.Count == 0) label += "  ·  无可保存窗口";
                 var caption = new TextBlock
@@ -160,16 +172,47 @@ public partial class MainWindow : Window
         Status.Text = $"已选 {count} 个窗口。立即恢复会使用已保存的布局。";
     }
 
+    private void SetDesktopChoices(int count)
+    {
+        int total = Math.Clamp(Math.Max(Math.Max(count, layout?.Desktops.Length ?? 0), Host.Options.StartupDesktop), 2, 64);
+        if (DefaultDesktop.Items.Count == total) return;
+        bool wasReady = ready;
+        ready = false;
+        DefaultDesktop.ItemsSource = Enumerable.Range(1, total).Select(i => $"桌面 {i}").ToArray();
+        DefaultDesktop.SelectedIndex = Host.Options.StartupDesktop - 1;
+        ready = wasReady;
+    }
+
+    private void DesktopChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!ready || DefaultDesktop.SelectedIndex < 0 ||
+            DefaultDesktop.SelectedIndex + 1 == Host.Options.StartupDesktop) return;
+        int number = DefaultDesktop.SelectedIndex + 1;
+        try
+        {
+            Host.SetOptions(Host.Options with { StartupDesktop = number });
+            RefreshList();
+            Status.Text = $"默认桌面已设为桌面 {number}。";
+        }
+        catch (Exception ex) { SyncOptions(); Status.Text = App.Describe(ex); }
+    }
+
     private int WaitSeconds => Seconds[Delay.SelectedIndex];
+    private void StartupHint(bool fast) =>
+        Auto.ToolTip = Auto.IsChecked != true ? "登录时自动运行，优先使用快速启动" :
+            fast ? "快速启动 · 登录时通过任务计划运行" : "普通启动 · 登录后由 Windows 运行";
+
     private void AutoClick(object sender, RoutedEventArgs e)
     {
         bool enable = Auto.IsChecked == true;
         try
         {
-            LocalStore.Register(enable);
-            Status.Text = !enable ? "已关闭开机自启动。" : layout == null
-                ? "已启用开机自启动。保存布局后，登录时会自动恢复。"
-                : "已启用开机自启动。请将程序保留在当前位置。";
+            bool fast = LocalStore.Register(enable);
+            Auto.Content = "开机自启动";
+            StartupHint(fast);
+            Status.Text = !enable ? "已关闭开机自启动。" :
+                (fast ? "已启用快速登录启动。" : "无法创建登录任务，已使用普通自启动。") +
+                (layout == null ? "保存布局后，登录时会自动恢复。" : "请将程序保留在当前位置。");
         }
         catch (Exception ex)
         {
@@ -187,9 +230,15 @@ public partial class MainWindow : Window
             var updated = layout with { WaitSeconds = WaitSeconds };
             LocalStore.Save(updated);
             layout = updated;
-            Status.Text = $"已更新等待时间。窗口全部就绪时可提前恢复，最久等待 {WaitSeconds} 秒。";
+            Status.Text = $"已打开的窗口先归位，后台最多等 {WaitSeconds} 秒补齐迟开的窗口。";
         }
-        catch (Exception ex) { Status.Text = App.Describe(ex); }
+        catch (Exception ex)
+        {
+            ready = false;
+            Delay.SelectedIndex = Array.IndexOf(Seconds, layout.WaitSeconds);
+            ready = true;
+            Status.Text = App.Describe(ex);
+        }
     }
 
     private void SaveClick(object sender, RoutedEventArgs e)
@@ -221,4 +270,3 @@ public partial class MainWindow : Window
         if (layout != null && !restoring) await Host.RestoreLayout(layout, false);
     }
 }
-

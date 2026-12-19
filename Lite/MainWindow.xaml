@@ -32,11 +32,16 @@
    <StackPanel>
     <DockPanel Margin="0,0,0,6">
      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-      <TextBlock Text="最长等待" FontSize="12" Margin="0,0,9,0" Foreground="{DynamicResource Dim}"/>
+      <TextBlock Text="后台等待" FontSize="12" Margin="0,0,9,0" Foreground="{DynamicResource Dim}"/>
       <ComboBox x:Name="Delay" Width="90" Height="28" SelectionChanged="DelayChanged"
                 AutomationProperties.Name="等待自启动窗口的最长时间"/>
      </StackPanel>
      <TextBlock Text="启动与外观" FontSize="14" FontWeight="SemiBold"/>
+    </DockPanel>
+    <DockPanel Margin="0,3,0,9">
+     <TextBlock Text="启动默认桌面" VerticalAlignment="Center" Margin="0,0,12,0"/>
+     <ComboBox x:Name="DefaultDesktop" Width="110" Height="28" HorizontalAlignment="Left"
+               SelectionChanged="DesktopChanged" AutomationProperties.Name="启动默认桌面"/>
     </DockPanel>
     <Grid>
      <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="42"/><ColumnDefinition/></Grid.ColumnDefinitions>
@@ -46,11 +51,11 @@
      <CheckBox x:Name="Minimize" Grid.Column="2" Content="启动时最小化到托盘" Style="{StaticResource Switch}"
                Click="PreferenceClick" ToolTip="适用于双击程序和登录自启动。单击托盘图标可打开主窗口"/>
      <CheckBox x:Name="ExitAfter" Grid.Row="1" Content="工作区初始化完成后退出" Style="{StaticResource Switch}"
-               Click="PreferenceClick" ToolTip="自动恢复和立即恢复切到桌面 2 后退出。关闭后程序继续运行"/>
+               Click="PreferenceClick" ToolTip="恢复完成后退出。关闭后程序继续运行"/>
      <CheckBox x:Name="Dark" Grid.Row="1" Grid.Column="2" Content="暗色模式" Style="{StaticResource Switch}" Click="PreferenceClick"/>
     </Grid>
     <TextBlock Margin="0,6,0,0" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource Dim}"
-      Text="登录后等待自启动应用，只整理已打开的窗口，最后切到桌面 2。"/>
+      Text="切到所选桌面前后都会整理窗口，迟开的窗口继续在后台归位。"/>
    </StackPanel>
   </Border>
   <TextBlock x:Name="Status" Grid.Row="4" TextWrapping="Wrap" Foreground="{DynamicResource Dim}" Margin="1,12,1,12"

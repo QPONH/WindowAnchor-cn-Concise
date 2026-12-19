@@ -44,7 +44,7 @@ internal static class Checks
                 Top = 40,
                 ShowActivated = false,
                 Title = "WA temporary check " + Environment.ProcessId,
-                Content = "WindowAnchor �� ���ֲ��Դ���"
+                Content = "WindowAnchor · 布局测试窗口"
             };
             var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(18) };
             timer.Tick += (_, _) => w.Close();
@@ -61,12 +61,13 @@ internal static class Checks
                 if (args.Contains("--second"))
                 {
                     var s = new DesktopShell();
-                    Verify(s.Order.Count > 1 && await Restore.FinishOnSecond(s), "finish on second");
+                    Verify(s.Order.Count > 1 && await Restore.SwitchToDesktop(s, 2), "finish on second");
                     await Task.Delay(700);
                     var verified = new DesktopShell();
                     Verify(verified.Order.IndexOf(verified.Current) == 1, "independent verification of desktop 2");
                 }
                 Unit();
+                if (args.Contains("--switch-live")) await SwitchLiveCheck();
                 if (args.Contains("--restart")) await RestartCheck();
                 if (args.Contains("--live")) await LiveCheck();
                 Console.WriteLine($"{tests} checks passed");
@@ -103,6 +104,67 @@ internal static class Checks
         var form = WithClass(first, "WindowsForms10.Window.8.app.0.2bf8098_r6_ad1");
         Verify(Assignment.Match([form.Item], [WithClass(first, "WindowsForms10.Window.8.app.0.bb8560_r3_ad1")]).Count == 1, "Forms suffix");
         Verify(Assignment.Match([form.Item], [WithClass(first, "WindowsForms10.Window.6.app.0.bb8560_r3_ad1")]).Count == 0, "Forms class");
+        var one = Guid.NewGuid();
+        var two = Guid.NewGuid();
+        var three = Guid.NewGuid();
+        var recorded = new[] { new Desk(one, "桌面 1"), new Desk(two, "桌面 2"), new Desk(three, "桌面 3") };
+        Verify(Restore.ResolveDesktops(recorded, [one, three, two]).SequenceEqual([one, three, two]),
+            "third desktop follows Win+Tab order");
+        var replacement = Guid.NewGuid();
+        Verify(Restore.ResolveDesktops(recorded, [one, three, replacement]).SequenceEqual([one, three, replacement]),
+            "recreated desktop uses its position");
+        var thirdSaved = second.Item with { DeskIndex = 2 };
+        var crossDesktop = new LoginBatch([first.Item with { DeskIndex = 1 }, thirdSaved]);
+        crossDesktop.Record(crossDesktop.Select([first], 0, false), [0], false);
+        Verify(crossDesktop.Select([first, Sample(9, "changed")], 1000, true).Count == 0,
+            "avoid fuzzy rematch across desktops even after an earlier batch");
+        Verify(crossDesktop.Select([first, second], 1100, false)[1] == second,
+            "late exact match for desktop three");
+        var settlingBatch = new LoginBatch([first.Item]);
+        settlingBatch.Record(settlingBatch.Select([first], 0, false), [0], false, 100);
+        Verify(!settlingBatch.Settled, "wait for new window to settle");
+        settlingBatch.Recheck(500, (_, _) => false, _ => true);
+        Verify(settlingBatch.Done.Count == 0, "retry window moved by application");
+        settlingBatch.Record(settlingBatch.Select([first], 600, false), [0], false, 700);
+        settlingBatch.Recheck(2800, (_, _) => true, _ => true);
+        Verify(settlingBatch.Settled && settlingBatch.Done.Count == 1, "stable window released");
+        var unique = new LoginBatch([first.Item with { DeskIndex = 2 }]);
+        Verify(unique.Select([second], 1000, false).Count == 0, "hold a changed title briefly");
+        Verify(unique.Select([second], 1650, false).Count == 1, "unique application after title change");
+        var unclear = new LoginBatch([first.Item]);
+        Verify(unclear.Select([second, Sample(3, "C")], 1800, true).Count == 0, "ambiguous after timeout");
+        var temporarilyBlocked = new LoginBatch([first.Item]);
+        for (int n = 0; n < 4; n++)
+        {
+            var hit = temporarilyBlocked.Select([first], n * 3000, false);
+            Verify(hit.Count == 1, "desktop transfer retries beyond third attempt");
+            temporarilyBlocked.Record(hit, [], false, n * 3000, [0]);
+        }
+        var last = temporarilyBlocked.Select([first], 12000, true);
+        temporarilyBlocked.Record(last, [0], true, 12000);
+        Verify(temporarilyBlocked.Verified == 1, "desktop available after delayed registration");
+        var batch = new LoginBatch(saved);
+        var early = batch.Select([first], 0, false);
+        Verify(early.Count == 1 && early[0] == first, "first exact window has no fixed wait");
+        batch.Record(early, [0], false);
+        Verify(batch.Select([first], 300, false).Count == 0, "skip completed handle");
+        var late = batch.Select([first,second], 3200, false);
+        Verify(late.Count == 1 && late[1] == second, "late arrival");
+        batch.Record(late, [1], false);
+        Verify(batch.Verified == 2 && batch.Wanted().Count == 0, "no outstanding processes");
+        var changed = new LoginBatch([first.Item]);
+        Verify(changed.Select([second], 0, false).Count == 0, "hold potential splash");
+        Verify(changed.Select([Sample(4,"B")], 600, false).Count == 0, "different handle restarts confirmation");
+        Verify(changed.Select([Sample(4,"B")], 1200, false).Count == 1, "stable fallback");
+        Verify(changed.Select([second], 1300, true).Count == 1, "manual bypasses delay");
+        var retry = new LoginBatch([first.Item]);
+        for (int i = 0; i < 3; i++)
+        {
+            var current = retry.Select([first], i*700, false);
+            Verify(current.Count == 1, $"retry batch {i}");
+            retry.Record(current, [], false, i*700);
+        }
+        Verify(retry.Done.Count == 1 && retry.Verified == 0, "bounded retries");
         var wait = new ShellNotReadyException("test");
         Verify(Restore.CanRetry(wait, true, TimeSpan.Zero, 30), "shell readiness");
         Verify(!Restore.CanRetry(wait, false, TimeSpan.Zero, 30) &&
@@ -113,7 +175,7 @@ internal static class Checks
         Verify(DesktopWindows.Same(pos, pos) && !DesktopWindows.Same(pos, pos with { Show = 3 }), "show state");
         Verify(!WindowPolicyEvaluator.Includes(first.Raw with { IsCloaked = true, CloakState = 1 }), "app-hidden window excluded");
         Verify(WindowPolicyEvaluator.Includes(first.Raw with { IsCloaked = true, CloakState = 2 }), "inactive desktop included");
-        var l = new Layout(DateTime.Now, [new Desk(Guid.NewGuid(), "���� 1")], saved, 30);
+        var l = new Layout(DateTime.Now, [new Desk(Guid.NewGuid(), "桌面 1")], saved, 30);
         LocalStore.Validate(JsonSerializer.Deserialize<Layout>(JsonSerializer.Serialize(l))!);
         Verify(true, "roundtrip");
         bool rejected = false;
@@ -125,7 +187,14 @@ internal static class Checks
         try
         {
             var defaults = Preferences.Read(path);
-            Verify(defaults.ExitAfterRestore && !defaults.Dark && !defaults.StartInTray, "defaults");
+            Directory.CreateDirectory(directory);
+            File.WriteAllText(path, """{"ExitAfterRestore":true,"StartInTray":true,"Dark":true}""");
+            Verify(Preferences.Read(path).StartupDesktop == 2, "legacy default desktop");
+            File.WriteAllText(path, """{"StartupDesktop":99}""");
+            Verify(Preferences.Read(path).StartupDesktop == 2, "invalid desktop fallback");
+            (new Preferences(StartupDesktop: 3)).Write(path);
+            Verify(Preferences.Read(path).StartupDesktop == 3, "selected desktop persists");
+            Verify(defaults.ExitAfterRestore && !defaults.Dark && !defaults.StartInTray && defaults.StartupDesktop == 2, "defaults");
             Verify(defaults.ShouldExit(true) && !defaults.ShouldExit(false), "exit only on completion");
             for (int bits = 0; bits < 8; bits++)
             {
@@ -195,6 +264,82 @@ internal static class Checks
         Verify(matches == 2, $"WPF and Windows Forms after relaunch ({matches}/2)");
     }
 
+    // 显式运行 --switch-live 才会暂时切换桌面。仅在已有三个桌面且当前为桌面 1 或 2 时运行。
+    static async Task SwitchLiveCheck()
+    {
+        var shell = new DesktopShell();
+        var original = shell.Current;
+        if (shell.Order.Count < 3 || shell.Order.IndexOf(original) is not (0 or 1))
+            throw new InvalidOperationException("请在桌面 1 或 2 运行测试，并预先准备 3 个桌面。");
+        var desks = DesktopWindows.Read(shell).Desktops;
+        using var early = StartFixture("--fixture");
+        Process? late = null;
+        try
+        {
+            if (original != desks[0].Id) Verify(await Restore.SwitchToDesktop(shell, 1), "prepare desktop 1");
+            var earlyWindow = await Observe(shell, early);
+            if (shell.DesktopOf(earlyWindow.Raw) != desks[0].Id) shell.Move(earlyWindow.Raw.Hwnd, desks[0].Id);
+            SavedWindow template;
+            using (var sample = StartFixture("--forms"))
+            {
+                try { template = (await Observe(shell, sample)).Item; }
+                finally
+                {
+                    if (!sample.HasExited) sample.CloseMainWindow();
+                    await sample.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(4));
+                }
+            }
+            var target = earlyWindow.Item with
+            {
+                DeskIndex = 2,
+                Position = earlyWindow.Item.Position with { X = 135, Y = 115, Width = 400, Height = 270 }
+            };
+            var layout = new Layout(DateTime.Now, desks, [target, template with { DeskIndex = 2 }], 10);
+            bool before = false, after = false;
+            void Trace(string message)
+            {
+                Console.WriteLine(message);
+                if (!before && shell.Current == desks[0].Id && shell.DesktopOf(earlyWindow.Raw) == desks[2].Id)
+                    before = true;
+                if (after || shell.Current != desks[1].Id) return;
+                after = true;
+                // 模拟应用在切换瞬间把窗口重新放到桌面 2。
+                if (!DesktopWindows.Valid(earlyWindow)) throw new Exception("test window disappeared");
+                shell.Move(earlyWindow.Raw.Hwnd, desks[1].Id);
+                Verify(shell.DesktopOf(earlyWindow.Raw) == desks[1].Id, "simulated application reset to desktop 2");
+                late = StartFixture("--forms");
+            }
+
+            var result = await Restore.Run(layout, true, 2, Trace);
+            Verify(before && after, "move before actual switch and observe desktop 2");
+            Verify(result.Verified == 2 && result.Switched, "both windows restored");
+            var live = DesktopWindows.Read(new DesktopShell()).Windows;
+            Verify(live.Single(w => w.Raw.ProcessId == early.Id).Item.DeskIndex == 2, "early window returned to desktop 3");
+            Verify(late != null && live.Single(w => w.Raw.ProcessId == late.Id).Item.DeskIndex == 2,
+                "late window with changed title reached desktop 3");
+            Verify(DesktopWindows.Same(DesktopWindows.ReadPlacement(earlyWindow.Raw.Hwnd), target.Position),
+                "independent placement check");
+            Verify(shell.Current == desks[1].Id, "still on desktop 2 after both transfers");
+        }
+        finally
+        {
+            try
+            {
+                if (late is { HasExited: false }) late.CloseMainWindow();
+                late?.Dispose();
+                if (!early.HasExited) early.CloseMainWindow();
+            }
+            finally
+            {
+                var current = new DesktopShell();
+                int number = current.Order.IndexOf(original) + 1;
+                if (number > 0 && current.Current != original) await Restore.SwitchToDesktop(current, number);
+                await Task.Delay(350);
+                Verify(new DesktopShell().Current == original, "returned to original desktop");
+            }
+        }
+    }
+
     // Only the test-created external fixture may be moved. No desktop creation or switching.
     static async Task LiveCheck()
     {
@@ -224,6 +369,15 @@ internal static class Checks
             Verify(result == 1, "cross-process virtual desktop and bounds");
             var moved = DesktopWindows.Read(shell).Windows.SingleOrDefault(w => w.Raw.Hwnd == test.Raw.Hwnd);
             Verify(moved?.Item.DeskIndex == index, "inactive window recapture");
+            if (desks.Length >= 3 && moved != null)
+            {
+                var third = moved.Item with { DeskIndex = 2 };
+                var thirdLayout = new Layout(DateTime.Now, desks, [third], 15);
+                var restored = await Restore.Arrange(shell, thirdLayout, new() { [0] = moved });
+                Verify(restored == 1, "third desktop placement");
+                var onThird = DesktopWindows.Read(shell).Windows.SingleOrDefault(w => w.Raw.Hwnd == test.Raw.Hwnd);
+                Verify(onThird?.Item.DeskIndex == 2, "third desktop recapture");
+            }
             Verify(shell.Current == original, "active desktop unchanged");
         }
         finally
@@ -233,3 +387,6 @@ internal static class Checks
         }
     }
 }
+
+
+

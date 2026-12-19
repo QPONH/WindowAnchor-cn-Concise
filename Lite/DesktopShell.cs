@@ -94,11 +94,12 @@ internal sealed class DesktopShell
         manager.MoveViewToDesktop(view, objects[destination]);
     }
 
-    public void SwitchToSecond()
+    public void SwitchTo(int number)
     {
+        if (number is < 1 or > 64) throw new ArgumentOutOfRangeException(nameof(number));
+        EnsureCount(number);
         Refresh();
-        if (Order.Count < 2) throw new InvalidOperationException("没有第二个桌面。");
-        if (Current != Order[1]) manager.SwitchDesktop(objects[Order[1]]);
+        if (Current != Order[number - 1]) manager.SwitchDesktop(objects[Order[number - 1]]);
     }
 
     [ComImport, Guid("A5CD92FF-29BE-454C-8D04-D82879FB3F1B"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]

@@ -10,8 +10,13 @@ internal static class Windows
         var metadata = VirtualDesktopCatalog.Read().ToDictionary(d => d.Id);
         var desktops = shell.Order.Select((id, i) => new Desk(id,
             metadata.TryGetValue(id, out var d) ? d.Name : $"桌面 {i + 1}")).ToArray();
+        return new Capture(desktops, Find(shell));
+    }
+
+    internal static Live[] Find(DesktopShell shell, HashSet<string>? wanted = null)
+    {
         var windows = new List<Live>();
-        foreach (var w in new WindowInventory().EnumerateWindows().Where(WindowPolicyEvaluator.Includes))
+        foreach (var w in new WindowInventory().EnumerateWindows(wanted).Where(WindowPolicyEvaluator.Includes))
         {
             try
             {
@@ -30,8 +35,8 @@ internal static class Windows
             }
             catch (COMException) { /* The surface disappeared while inventory was running. */ }
         }
-        return new Capture(desktops, windows.OrderBy(w => w.Item.DeskIndex)
-            .ThenBy(w => w.Item.App.Process).DistinctBy(w => w.Raw.Hwnd).ToArray());
+        return windows.OrderBy(w => w.Item.DeskIndex)
+            .ThenBy(w => w.Item.App.Process).DistinctBy(w => w.Raw.Hwnd).ToArray();
     }
 
     static Area? Monitor(nint handle)
@@ -84,15 +89,19 @@ internal static class Windows
         Math.Abs((long)actual.X - target.X) <= 8 && Math.Abs((long)actual.Y - target.Y) <= 8 &&
         Math.Abs(actual.Width - target.Width) <= 8 && Math.Abs(actual.Height - target.Height) <= 8;
 
-    public static bool Valid(Live w) => IsWindow(w.Raw.Hwnd) && !IsHungAppWindow(w.Raw.Hwnd) &&
+    internal static bool Exists(Live w) => IsWindow(w.Raw.Hwnd) &&
         GetWindowThreadProcessId(w.Raw.Hwnd, out uint pid) != 0 && pid == w.Raw.ProcessId;
+
+    public static bool Visible(Live w) => Exists(w) && IsWindowVisible(w.Raw.Hwnd);
+    public static bool Valid(Live w) => Visible(w) && !IsHungAppWindow(w.Raw.Hwnd);
 
     public static bool Place(Live w, Placement target)
     {
         if (!Valid(w)) return false;
         var wp = new WindowPlacement { Length = Marshal.SizeOf<WindowPlacement>() };
         if (!GetWindowPlacement(w.Raw.Hwnd, ref wp)) return false;
-        wp.ShowCmd = target.Show;
+        // 普通及最小化窗口用无激活的状态，避免整理后台桌面时抢焦点。
+        wp.ShowCmd = target.Show switch { 1 => 4, 2 => 7, _ => target.Show };
         wp.Flags = 4 | (target.RestoreMaximized ? 2 : 0); // WPF_ASYNCWINDOWPLACEMENT
         wp.RcNormalPosition = new Rect
         {

@@ -25,20 +25,46 @@ internal static class LocalStore
     private const string ValueName = "WindowAnchorLite";
     private static string Command => $"\"{Environment.ProcessPath}\" --login";
 
-    public static bool Registered()
+    internal static bool RunEnabled()
     {
         using var key = Registry.CurrentUser.OpenSubKey(RunKey);
         return string.Equals(key?.GetValue(ValueName) as string, Command, StringComparison.OrdinalIgnoreCase);
     }
-    public static void Register(bool on)
+
+    // 仅在用户手动运行同一路径的新版时迁移已启用的旧启动项。
+    public static void UpgradeStartup()
+    {
+        try
+        {
+            if (!RunEnabled()) return;
+            using var approved = Registry.CurrentUser.OpenSubKey(
+                @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run");
+            if (approved?.GetValue(ValueName) is byte[] flags && (flags.Length == 0 || flags[0] != 2)) return;
+            using var key = Registry.CurrentUser.OpenSubKey(RunKey, writable: true);
+            if (key != null && LoginTask.TryEnable(migration: true)) key.DeleteValue(ValueName, false);
+        }
+        catch (Exception) { /* 无法迁移时保留原有自启动。 */ }
+    }
+
+    public static bool Register(bool on)
     {
         using var key = Registry.CurrentUser.CreateSubKey(RunKey);
-        if (on)
+        if (!on)
         {
-            if (Command.Length >= 260) throw new IOException("程序路径过长，请移到较短的固定目录后重试。");
-            key.SetValue(ValueName, Command);
+            bool old = RunEnabled();
+            try { LoginTask.Remove(); }
+            catch (Exception) when (old) { /* 旧启动项不依赖任务计划服务。 */ }
+            key.DeleteValue(ValueName, false);
+            return false;
         }
-        else key.DeleteValue(ValueName, false);
+        if (LoginTask.TryEnable())
+        {
+            key.DeleteValue(ValueName, false);
+            return true;
+        }
+        if (Command.Length >= 260) throw new IOException("程序路径过长，请移到较短的固定目录后重试。");
+        key.SetValue(ValueName, Command);
+        return false;
     }
 
     public static void Validate(Layout l)
@@ -81,6 +107,21 @@ internal static class LocalStore
         try { return File.Exists(ReportPath) ? File.ReadAllText(ReportPath) : ""; }
         catch { return ""; }
     }
+    // 手动查看设置时保留上一次登录的逐窗口结果。
+    internal static void StartupTrace(string message, bool login, bool reset = false)
+    {
+        try
+        {
+            Directory.CreateDirectory(Folder);
+            string path = Path.Combine(Folder, login ? "startup.txt" : "manual.txt");
+            string line = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}  {message}{Environment.NewLine}";
+            if (reset) File.WriteAllText(path, line);
+            else File.AppendAllText(path, line);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
     public static void Report(string message)
     {
         try
@@ -128,16 +169,41 @@ internal static class Assignment
     private static string StablePath(string path) =>
         Regex.Replace(path, @"(?i)\\app-\d+(?:\.\d+)+\\", @"\app-#\");
 
+    internal static bool SameTitle(Identity a, Identity b) =>
+        Same(NormalizeTitle(a.Title), NormalizeTitle(b.Title));
+
     // 仅分配双方都唯一的最佳匹配，避免一个窗口占用多个槽位或同名窗口互换。
-    public static Dictionary<int, Live> Match(SavedWindow[] saved, Live[] windows)
+    public static Dictionary<int, Live> Match(SavedWindow[] saved, Live[] windows, IReadOnlyDictionary<int, Live>? completed = null, bool requireTitle = false)
     {
         var result = new Dictionary<int, Live>();
         var left = new HashSet<int>(Enumerable.Range(0, saved.Length));
         var right = windows.DistinctBy(w => w.Raw.Hwnd).ToDictionary(w => w.Raw.Hwnd);
+        if (completed != null)
+        {
+            foreach (var (slot, live) in completed)
+            {
+                left.Remove(slot);
+                right.Remove(live.Raw.Hwnd);
+            }
+        }
         foreach (bool exact in new[] { true, false })
         {
-            bool Accept(int index, Live w) => Compatible(saved[index].App, w.Item.App) &&
-                (!exact || Same(NormalizeTitle(saved[index].App.Title), NormalizeTitle(w.Item.App.Title)));
+            if (requireTitle && !exact) break;
+            bool Accept(int index, Live w)
+            {
+                if (!Compatible(saved[index].App, w.Item.App)) return false;
+                if (exact) return SameTitle(saved[index].App, w.Item.App);
+
+                // 标题变化时，只尝试身份明确且在整个布局中唯一的主窗口。
+                // 文件夹、浏览器标签页等使用同一个宿主，仍需标题匹配。
+                var app = saved[index].App;
+                if (app.Process.ToLowerInvariant() is "explorer" or "applicationframehost" or
+                    "msedge" or "chrome" or "firefox" or "brave" or "opera" or "vivaldi" ||
+                    app.AppId.Contains("_crx_", StringComparison.OrdinalIgnoreCase)) return false;
+                bool identified = app.AppId.Length > 0 && Same(app.AppId, w.Item.App.AppId) ||
+                    app.File.Length > 0 && Same(StablePath(app.File), StablePath(w.Item.App.File));
+                return identified && saved.Count(other => Compatible(other.App, w.Item.App)) == 1;
+            }
             foreach (int index in left.Order().ToArray())
             {
                 Live[] possible = right.Values.Where(w => Accept(index, w)).Take(2).ToArray();

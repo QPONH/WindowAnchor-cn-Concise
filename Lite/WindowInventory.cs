@@ -38,15 +38,24 @@ public sealed record ObservedWindow(
 
 internal sealed class WindowInventory
 {
-    public IReadOnlyList<ObservedWindow> EnumerateWindows()
+    public IReadOnlyList<ObservedWindow> EnumerateWindows(HashSet<string>? wanted = null)
     {
+        // 同一轮扫描中，每个进程只查询一次路径。仍保留目标进程的隐藏所有者。
+        var paths = new Dictionary<uint, string>();
         var windows = new List<ObservedWindow>();
 
         NativeMethodsWindow.EnumWindows((hWnd, _) =>
         {
             if (NativeMethodsWindow.GetWindowThreadProcessId(hWnd, out var pid) == 0 ||
                 pid == Environment.ProcessId) return true;
-            try { windows.Add(ObserveWindow(hWnd)); }
+            try
+            {
+                if (!paths.TryGetValue(pid, out var path)) paths[pid] = path = QueryExecutablePath(pid);
+                if (wanted != null && path.Length > 0 && !wanted.Contains(Path.GetFileNameWithoutExtension(path)))
+                    return true;
+                var window = ObserveWindow(hWnd, path);
+                if (window.ProcessId == pid) windows.Add(window);
+            }
             catch (Exception) { /* The process may disappear during enumeration. */ }
             return true;
         }, IntPtr.Zero);
@@ -77,7 +86,7 @@ internal sealed class WindowInventory
     }
 
 
-    private static ObservedWindow ObserveWindow(IntPtr hWnd)
+    private static ObservedWindow ObserveWindow(IntPtr hWnd, string executablePath)
     {
         bool isVisible = NativeMethodsWindow.IsWindowVisible(hWnd);
         IntPtr ownerHwnd = NativeMethodsWindow.GetWindow(hWnd, NativeMethodsWindow.GW_OWNER);
@@ -130,7 +139,6 @@ internal sealed class WindowInventory
         // PID 0 so policy evaluation can still use its other facts.
         if (threadId == 0)
             processId = 0;
-        string executablePath = QueryExecutablePath(processId);
         string processName = Path.GetFileNameWithoutExtension(executablePath);
         if (processName.Length == 0 && isVisible)
         {
@@ -223,10 +231,13 @@ internal sealed class WindowInventory
         if (process == IntPtr.Zero) return "";
         try
         {
-            var path = new StringBuilder(32768);
+            var path = new StringBuilder(512);
             uint size = (uint)path.Capacity;
-            return NativeMethodsShell.QueryFullProcessImageName(process, 0, path, ref size)
-                ? path.ToString() : "";
+            if (NativeMethodsShell.QueryFullProcessImageName(process, 0, path, ref size)) return path.ToString();
+            if (Marshal.GetLastWin32Error() != 122) return "";
+            path.EnsureCapacity(32768);
+            size = (uint)path.Capacity;
+            return NativeMethodsShell.QueryFullProcessImageName(process, 0, path, ref size) ? path.ToString() : "";
         }
         finally { NativeMethodsShell.CloseHandle(process); }
     }

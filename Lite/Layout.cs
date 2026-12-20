@@ -11,7 +11,7 @@ internal record Placement(int X, int Y, int Width, int Height, int Show, bool Re
 internal record Identity(string Process, string File, string Class, string AppId, string Title);
 internal record SavedWindow(Identity App, int DeskIndex, Placement Position, Stage? Stage = null);
 internal record Live(ObservedWindow Raw, SavedWindow Item);
-internal record Layout(DateTime SavedAt, Desk[] Desktops, SavedWindow[] Windows, int WaitSeconds);
+internal record Layout(DateTime SavedAt, Desk[] Desktops, SavedWindow[] Windows, int WaitSeconds, CustomEvent[]? Events = null);
 internal record Capture(Desk[] Desktops, Live[] Windows);
 
 internal static class LocalStore
@@ -70,7 +70,7 @@ internal static class LocalStore
     public static void Validate(Layout l)
     {
         if (l.Desktops is not { Length: > 0 and <= 64 } || l.Windows is not { Length: > 0 and <= 1024 } ||
-            l.WaitSeconds is < 5 or > 180 ||
+            !CustomEvent.ValidFor(l) || l.WaitSeconds is < 5 or > 180 ||
             l.Desktops.Any(d => d == null || d.Id == Guid.Empty) ||
             l.Desktops.Select(d => d.Id).Distinct().Count() != l.Desktops.Length ||
             l.Windows.Any(w => w?.App == null || w.Stage?.Valid(l.Desktops.Length) == false || w.DeskIndex < 0 || w.DeskIndex >= l.Desktops.Length ||

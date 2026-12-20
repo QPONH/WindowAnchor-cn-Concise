@@ -68,6 +68,7 @@ internal static class Checks
                     Verify(verified.Order.IndexOf(verified.Current) == 1, "independent verification of desktop 2");
                 }
                 Unit();
+                if (args.Contains("--event-live")) await EventLive();
                 if (args.Contains("--stage-live")) await StageLive();
                 if (args.Contains("--switch-live")) await SwitchLiveCheck();
                 if (args.Contains("--restart")) await RestartCheck();
@@ -95,6 +96,36 @@ internal static class Checks
             !AppleMusicQueue.Early(TimeSpan.FromSeconds(6), 10) &&
             !AppleMusicQueue.Early(TimeSpan.FromSeconds(3), 5) &&
             !AppleMusicQueue.Early(TimeSpan.Zero, 2), "only prepare queue early in a fresh launch");
+        var titleEvent = new CustomEvent("就绪", EventKind.Title, "editor","完成");
+        Verify(titleEvent.Valid && titleEvent.Matches("EDITOR","已完成加载") && !titleEvent.Matches("other","完成"),"process and title");
+        Verify(!(titleEvent with { Keyword="" }).Valid && !(titleEvent with { Name="" }).Valid,"validate conditions");
+        var stream = new CustomEvent("音乐", EventKind.Playing,"Apple Music");
+        Verify(stream.MediaMatches("AppleInc.AppleMusicWin_123!App") && !stream.MediaMatches("Spotify") &&
+            (stream with {Source=""}).MediaMatches("Spotify"),"player filter");
+        var music = new EventWatch(stream);
+        music.Accept(true,0); music.Accept(false,500); music.Accept(true,900);
+        Verify(!music.Fired,"short playback ignored");
+        music.Accept(true,1800);
+        Verify(music.Fired,"stable shared playback");
+        foreach(var kind in Enum.GetValues<EventKind>().Where(k => k!=EventKind.Playing))
+        {
+            var detector = new EventWatch(titleEvent with { Kind=kind });
+            detector.Accept(false,0);
+            Verify(!detector.Fired,"not yet observed "+kind);
+            detector.Accept(true,100);
+            detector.Accept(null,200);
+            Verify(detector.Fired == (kind is not (EventKind.Closed or EventKind.ProcessExited)),"positive signal "+kind);
+            detector.Accept(false,500);
+            Verify(detector.Fired,"persist event "+kind);
+        }
+        var shared = new Stage(1,StageTrigger.Custom,0,EventName:stream.Name);
+        var example = new Layout(DateTime.Now,[new Desk(Guid.NewGuid(),"1")],
+            [first.Item with {Stage=shared},second.Item with {Stage=shared}],45,[stream,titleEvent]);
+        LocalStore.Validate(JsonSerializer.Deserialize<Layout>(JsonSerializer.Serialize(example))!);
+        Verify(!CustomEvent.ValidFor(example with { Events=[titleEvent] }) &&
+            !CustomEvent.ValidFor(example with { Events=[stream,stream] }),"reject missing or duplicate events");
+        Verify(new StageWait(shared,first,0).Check(3000,music)!=null &&
+            new StageWait(shared,second,0).Check(9000,music)!=null,"same event for late windows");
         var delay = new Stage(2, StageTrigger.Delay, 8);
         var watch = new Stage(1, StageTrigger.Playback, 0);
         Verify(delay.Valid(2) && !delay.Valid(1) && !(delay with { Seconds = 0 }).Valid(2), "desktop and duration limits");
@@ -293,6 +324,55 @@ internal static class Checks
     }
 
     // 显式运行 --switch-live 才会暂时切换桌面。仅在已有三个桌面且当前为桌面 1 或 2 时运行。
+    static async Task EventLive()
+    {
+        var shell = new DesktopShell();
+        var original = shell.Current;
+        var desks = DesktopWindows.Read(shell).Desktops;
+        if (desks.Length < 3) throw new Exception("need three desktops");
+        var others = shell.Order.Where(id=>id!=original).Select(id=>shell.Order.IndexOf(id)).ToArray();
+        using var a = StartFixture("--fixture");
+        using var b = StartFixture("--forms");
+        using var source = StartFixture("--fixture");
+        try
+        {
+            var first = await Observe(shell,a);
+            var second = await Observe(shell,b);
+            var trigger = await Observe(shell,source);
+            var condition = new CustomEvent("第三扇窗口关闭",EventKind.Closed,trigger.Item.App.Process,trigger.Item.App.Title);
+            var title = new EventWatch(condition with { Kind=EventKind.Title });
+            var rule = new Stage(others[0]+1,StageTrigger.Custom,14,EventName:condition.Name);
+            var layout = new Layout(DateTime.Now,desks,[
+                first.Item with { DeskIndex=others[1],Stage=rule },
+                second.Item with { DeskIndex=others[1],Stage=rule }
+            ],5,[condition]);
+            int fired=0;
+            async Task CloseLater()
+            {
+                title.Poll(0);
+                await Task.Delay(6000);
+                title.Poll(6000);
+                Verify(shell.DesktopOf(first.Raw)==desks[others[0]].Id && shell.DesktopOf(second.Raw)==desks[others[0]].Id,
+                    "both waiting after normal cutoff");
+                source.CloseMainWindow();
+            }
+            var closing=CloseLater();
+            var result=await Restore.Run(layout,true,shell.Order.IndexOf(original)+1,msg=>{
+                Console.WriteLine(msg);
+                if(msg.Contains("已触发")) fired++;
+            });
+            await closing;
+            Verify(title.Fired,"actual title keyword");
+            Verify(fired==2 && result.Verified==2 && source.HasExited,"independent source releases two windows");
+            Verify(shell.Current==original && shell.DesktopOf(first.Raw)==desks[others[1]].Id &&
+                shell.DesktopOf(second.Raw)==desks[others[1]].Id,"active desktop unchanged, both windows placed");
+        }
+        finally
+        {
+            foreach(var process in new[]{a,b,source}) if(!process.HasExited) process.CloseMainWindow();
+        }
+    }
+
     static async Task StageLive()
     {
         var shell = new DesktopShell();

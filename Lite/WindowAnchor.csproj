@@ -6,7 +6,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>1.13.0</Version>
+    <Version>1.14.0</Version>
     <Product>WindowAnchor 精简版</Product>
     <ApplicationIcon>Resources\windowanchor.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>

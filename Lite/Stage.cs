@@ -2,15 +2,16 @@ using System.Diagnostics;
 
 namespace WindowAnchor.Services;
 
-internal enum StageTrigger { Delay, Playback, Started, Exited }
+internal enum StageTrigger { Delay, Playback, Started, Exited, Custom }
 
-internal sealed record Stage(int Desktop, StageTrigger When, int Seconds, string Process = "")
+internal sealed record Stage(int Desktop, StageTrigger When, int Seconds, string Process = "", string? EventName = null)
 {
     internal string Description => When switch
     {
         StageTrigger.Delay => $"{Seconds} 秒",
         StageTrigger.Playback => " Apple Music 开始播放",
         StageTrigger.Started => $" {Process} 运行",
+        StageTrigger.Custom => $"事件「{EventName}」",
         _ => $" {Process} 退出"
     };
 
@@ -32,8 +33,10 @@ internal sealed class StageWait(Stage rule, Live window, long detected)
     internal bool Arrived => started != null;
     internal bool ExpiredMove(long now) => started == null && now - detected >= 4000;
 
-    internal string? Check(long now)
+    internal string? Check(long now, EventWatch? custom = null)
     {
+        if (rule.When == StageTrigger.Custom)
+            return custom?.Fired == true ? $"事件「{rule.EventName}」已触发" : Update(now, null);
         bool? signal = null;
         if (probe?.IsCompletedSuccessfully == true)
         {

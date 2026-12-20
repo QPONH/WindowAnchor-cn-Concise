@@ -291,7 +291,7 @@ public partial class MainWindow : Window
                     $"有 {old.Length-carried} 条分步归位规则无法匹配新布局，继续保存会移除这些规则。是否继续？",
                     "分步归位", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
             }
-            var next = new Layout(DateTime.Now, capture.Desktops, chosen, WaitSeconds);
+            var next = new Layout(DateTime.Now, capture.Desktops, chosen, WaitSeconds, layout?.Events);
             LocalStore.Save(next);
             layout = next;
             UpdateHeader();

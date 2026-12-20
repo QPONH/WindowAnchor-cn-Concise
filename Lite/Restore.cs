@@ -29,6 +29,10 @@ internal static class Restore
         var active = new Dictionary<int, StageWait>();
         var completed = new HashSet<int>();
         Stage? Rule(int slot) => useStages ? layout.Windows[slot].Stage : null;
+        var watches = (layout.Events ?? []).Where(e => useStages && layout.Windows.Any(w =>
+            w.Stage?.When == StageTrigger.Custom && string.Equals(w.Stage.EventName,e.Name,StringComparison.OrdinalIgnoreCase)))
+            .ToDictionary(e => e.Name, e => new EventWatch(e), StringComparer.OrdinalIgnoreCase);
+        foreach (var watch in watches.Values) watch.Poll(0);
         using var arrival = login ? new WindowArrival() : null;
         bool switched;
         while (true)
@@ -76,6 +80,8 @@ internal static class Restore
             {
                 var shell = new DesktopShell();
                 shell.EnsureCount(Math.Max(layout.Desktops.Length, targetDesktop));
+                foreach (var watch in watches.Values)
+                    if (!watch.Fired) watch.Poll(startup.ElapsedMilliseconds);
                 bool skip = finish?.Invoke() == true;
                 bool final = skip || timer.ElapsedMilliseconds >= limit;
                 var destinations = ResolveDesktops(layout.Desktops, shell.Order);
@@ -100,17 +106,20 @@ internal static class Restore
                         continue;
                     }
                     if (Rule(slot) is not { } rule || completed.Contains(slot)) continue;
+                    var custom = rule.When == StageTrigger.Custom ? watches[rule.EventName!] : null;
                     long now = timer.ElapsedMilliseconds;
                     if (!active.TryGetValue(slot, out var wait))
                     {
                         active[slot] = wait = new StageWait(rule, live, now);
                         Report(slot, $"分步归位，先到桌面 {rule.Desktop}，等待{rule.Description}");
-                        if (login && rule.When == StageTrigger.Playback && MusicFloat.IsApple(live.Item.App.Process))
+                        if (login && MusicFloat.IsApple(live.Item.App.Process) &&
+                            (rule.When == StageTrigger.Playback || custom?.Definition.Kind == EventKind.Playing &&
+                             custom.Definition.MediaMatches("AppleMusic")))
                             _ = Task.Run(() => MusicFloat.Prepare(live));
                     }
                     var interim = shell.Order[rule.Desktop - 1];
                     if (!wait.Arrived && shell.DesktopOf(live.Raw) != interim) MoveTo(shell, live, interim);
-                    string? reason = wait.Arrived || shell.DesktopOf(live.Raw) == interim ? wait.Check(now) :
+                    string? reason = wait.Arrived || shell.DesktopOf(live.Raw) == interim ? wait.Check(now, custom) :
                         wait.ExpiredMove(now) ? "临时桌面移动失败" : null;
                     if (reason == null)
                     {

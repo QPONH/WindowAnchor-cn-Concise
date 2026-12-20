@@ -16,7 +16,7 @@ internal sealed class StageEditor : Window
         Result = layout;
         Title = "分步归位";
         Width = 640;
-        Height = Math.Min(580, SystemParameters.WorkArea.Height);
+        Height = Math.Min(680, SystemParameters.WorkArea.Height);
         MinWidth = 600;
         MinHeight = 320;
         FontFamily = owner.FontFamily;
@@ -41,6 +41,61 @@ internal sealed class StageEditor : Window
         buttons.Children.Add(new Button { Content = "取消", IsCancel = true, Margin = new Thickness(0,0,10,0) });
         var save = new Button { Content = "保存规则", IsDefault = true };
         buttons.Children.Add(save);
+        var events = (layout.Events ?? []).ToList();
+        var names = new System.Collections.ObjectModel.ObservableCollection<string>(events.Select(e => e.Name));
+        var links = new List<(ComboBox Mode, ComboBox Choice)>();
+        var panel = new StackPanel();
+        DockPanel.SetDock(panel, Dock.Top);
+        root.Children.Add(panel);
+        var bar = new DockPanel();
+        panel.Children.Add(bar);
+        var detail = new TextBlock { Margin = new Thickness(0,6,0,14), TextTrimming = TextTrimming.CharacterEllipsis };
+        detail.SetResourceReference(ForegroundProperty,"Dim");
+        panel.Children.Add(detail);
+        var add = new Button { Content="新增事件", Padding=new Thickness(10,4,10,4), Margin=new Thickness(8,0,0,0) };
+        var delete = new Button { Content="删除事件", Padding=new Thickness(10,4,10,4), Margin=new Thickness(8,0,0,0) };
+        DockPanel.SetDock(delete,Dock.Right);
+        DockPanel.SetDock(add,Dock.Right);
+        bar.Children.Add(delete);
+        bar.Children.Add(add);
+        bar.Children.Add(new TextBlock { Text="自定义事件", FontWeight=FontWeights.SemiBold, Margin=new Thickness(0,0,12,0) });
+        var selected = new ComboBox { ItemsSource=names, Height=32, IsSynchronizedWithCurrentItem=false };
+        bar.Children.Add(selected);
+        void Describe()
+        {
+            int i = selected.SelectedIndex;
+            delete.IsEnabled = i >= 0 && i < events.Count;
+            detail.Text = !delete.IsEnabled ? "新增事件后，在下方窗口的触发条件中选择“自定义事件”。" :
+                string.Join("  ·  ",new[] { CustomEvent.Labels[(int)events[i].Kind], events[i].Source, events[i].Keyword,
+                "在下方选择“自定义事件”绑定窗口" }.Where(t => t.Length > 0));
+            detail.ToolTip = detail.Text;
+        }
+        selected.SelectionChanged += (_,_) => Describe();
+        selected.SelectedIndex = events.Count > 0 ? 0 : -1;
+        Describe();
+        add.Click += (_,_) =>
+        {
+            var dialog = new EventEditor(this, events, dark);
+            if (dialog.ShowDialog() != true || dialog.Result is not { } item) return;
+            events.Add(item);
+            names.Add(item.Name);
+            selected.SelectedItem = item.Name;
+            Describe();
+        };
+        delete.Click += (_,_) =>
+        {
+            int i = selected.SelectedIndex;
+            if (i < 0) return;
+            var affected = links.Where(pair => pair.Mode.SelectedIndex == 5 && pair.Choice.SelectedIndex == i).ToArray();
+            string warning = affected.Length == 0 ? "" : $"引用它的 {affected.Length} 个窗口将改为直接归位。";
+            if (MessageBox.Show(this, $"删除事件「{names[i]}」？{warning}点击“保存规则”后生效。", "删除自定义事件",
+                MessageBoxButton.YesNo, MessageBoxImage.Question,MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            foreach (var pair in affected) pair.Mode.SelectedIndex = 0;
+            events.RemoveAt(i);
+            names.RemoveAt(i);
+            selected.SelectedIndex = Math.Min(i,events.Count-1);
+            Describe();
+        };
         var list = new StackPanel();
         root.Children.Add(new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
         foreach (var w in layout.Windows)
@@ -54,7 +109,7 @@ internal sealed class StageEditor : Window
             var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0,9,0,0) };
             stack.Children.Add(row);
             var mode = new ComboBox { Width = 189, Height = 30,
-                ItemsSource = new[] { "关闭 · 直接归位", "等待指定时间", "Apple Music 开始播放", "指定进程运行", "指定进程退出" },
+                ItemsSource = new[] { "关闭 · 直接归位", "等待指定时间", "Apple Music 开始播放", "指定进程运行", "指定进程退出", "自定义事件" },
                 SelectedIndex = w.Stage == null ? 0 : (int)w.Stage.When + 1 };
             row.Children.Add(mode);
             var desk = new ComboBox { Width = 126, Height = 30, Margin = new Thickness(10,0,10,0),
@@ -79,11 +134,20 @@ internal sealed class StageEditor : Window
             extra.Children.Add(new TextBlock { Text = "进程名（例如 notepad.exe）  " });
             var process = Field(w.Stage?.Process ?? "", 240);
             extra.Children.Add(process);
+            var customRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0,8,0,0) };
+            customRow.Children.Add(new TextBlock { Text="等待事件  " });
+            var choice = new ComboBox { Width=320, Height=30, ItemsSource=names, IsSynchronizedWithCurrentItem=false,
+                SelectedIndex=events.FindIndex(e=>e.Name.Equals(w.Stage?.EventName,StringComparison.OrdinalIgnoreCase)) };
+            links.Add((mode,choice));
+            customRow.Children.Add(choice);
+            stack.Children.Add(customRow);
             void Sync()
             {
                 label.Text = mode.SelectedIndex == 1 ? "等待（秒）" : "上限（秒）";
                 seconds.Visibility = desk.Visibility = label.Visibility = mode.SelectedIndex == 0 ? Visibility.Collapsed : Visibility.Visible;
-                extra.Visibility = mode.SelectedIndex >= 3 ? Visibility.Visible : Visibility.Collapsed;
+                customRow.Visibility = mode.SelectedIndex == 5 ? Visibility.Visible : Visibility.Collapsed;
+                if (mode.SelectedIndex == 5 && choice.SelectedIndex < 0) choice.SelectedIndex = selected.SelectedIndex;
+                extra.Visibility = mode.SelectedIndex is 3 or 4 ? Visibility.Visible : Visibility.Collapsed;
             }
             mode.SelectionChanged += (_, _) => { seconds.Text = mode.SelectedIndex == 1 ? "10" : "0"; Sync(); };
             Sync();
@@ -92,8 +156,14 @@ internal sealed class StageEditor : Window
                 if (mode.SelectedIndex == 0) return null;
                 string name = process.Text.Trim();
                 if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) name = name[..^4];
+                if (mode.SelectedIndex == 5 && choice.SelectedIndex < 0)
+                {
+                    card.BringIntoView();
+                    throw new InvalidOperationException($"请为 {w.App.Process} 选择自定义事件，或先点击上方“新增事件”。");
+                }
                 var rule = new Stage(desk.SelectedIndex + 1, (StageTrigger)(mode.SelectedIndex-1),
-                    int.TryParse(seconds.Text, out var value) ? value : -1, mode.SelectedIndex >= 3 ? name : "");
+                    int.TryParse(seconds.Text, out var value) ? value : -1, mode.SelectedIndex is 3 or 4 ? name : "",
+                    mode.SelectedIndex == 5 ? choice.SelectedItem as string : null);
                 if (!rule.Valid(layout.Desktops.Length))
                 {
                     card.BringIntoView();
@@ -106,7 +176,7 @@ internal sealed class StageEditor : Window
         {
             try
             {
-                Result = layout with { Windows = layout.Windows.Select((w,i) => w with { Stage = read[i]() }).ToArray() };
+                Result = layout with { Events = events.ToArray(), Windows = layout.Windows.Select((w,i) => w with { Stage = read[i]() }).ToArray() };
                 LocalStore.Save(Result);
                 DialogResult = true;
             }

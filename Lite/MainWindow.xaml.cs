@@ -71,19 +71,40 @@ public partial class MainWindow : Window
     internal void DisplayState(bool busy, string? message)
     {
         restoring = busy;
-        ((UIElement)Content).IsEnabled = !busy;
+        foreach (UIElement item in ((Grid)Content).Children)
+            if (Grid.GetRow(item) != 4) item.IsEnabled = !busy;
+        Finish.Visibility = busy && Host.CanFinish ? Visibility.Visible : Visibility.Collapsed;
         if (message != null) Status.Text = message;
         else if (initialMessage != null && Save.IsEnabled) Status.Text = initialMessage;
         initialMessage = null;
+    }
+
+    private void FinishClick(object sender, RoutedEventArgs e)
+    {
+        Host.FinishWaiting();
+        Finish.Visibility = Visibility.Collapsed;
+        Status.Text = "正在将已打开的窗口移到最终位置。";
     }
 
     private void UpdateHeader()
     {
         Saved.Text = layout == null ? "先用 Win + Tab 摆好窗口，再保存布局。" :
             $"已保存  {layout.Desktops.Length} 个桌面  ·  {layout.Windows.Length} 个窗口  ·  {layout.SavedAt.ToLocalTime():MM-dd HH:mm}";
-        Apply.IsEnabled = layout != null;
+        Stages.IsEnabled = Apply.IsEnabled = layout != null;
+        int count = layout?.Windows.Count(w => w.Stage != null) ?? 0;
+        Stages.Content = count == 0 ? "分步归位" : $"分步归位 · {count}";
         Delay.IsEnabled = true;
 
+    }
+
+    private void StagesClick(object sender, RoutedEventArgs e)
+    {
+        if (layout == null) return;
+        var dialog = new StageEditor(this, layout, Host.Options.Dark);
+        if (dialog.ShowDialog() != true) return;
+        layout = dialog.Result;
+        UpdateHeader();
+        Status.Text = "规则已保存。登录或点击“立即恢复”时执行，无需重新保存布局。";
     }
 
     private void RefreshClick(object sender, RoutedEventArgs e) => RefreshList();
@@ -254,6 +275,21 @@ public partial class MainWindow : Window
             {
                 Status.Text = "窗口列表已变化，未覆盖布局。请刷新窗口后再保存。";
                 return;
+            }
+            if (layout != null)
+            {
+                var old = layout.Windows.Where(w => w.Stage != null).ToArray();
+                var carried = 0;
+                foreach (var (slot, live) in Assignment.Match(old, capture.Windows))
+                {
+                    int i = Array.FindIndex(chosen, w => ReferenceEquals(w, live.Item));
+                    if (i < 0 || !old[slot].Stage!.Valid(capture.Desktops.Length)) continue;
+                    chosen[i] = chosen[i] with { Stage = old[slot].Stage };
+                    carried++;
+                }
+                if (carried < old.Length && MessageBox.Show(this,
+                    $"有 {old.Length-carried} 条分步归位规则无法匹配新布局，继续保存会移除这些规则。是否继续？",
+                    "分步归位", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
             }
             var next = new Layout(DateTime.Now, capture.Desktops, chosen, WaitSeconds);
             LocalStore.Save(next);

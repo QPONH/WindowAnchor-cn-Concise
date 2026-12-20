@@ -20,7 +20,8 @@
   </DockPanel>
   <DockPanel Grid.Row="1" Margin="0,20,0,9">
    <Button DockPanel.Dock="Right" Padding="12,4" MinHeight="29" Click="RefreshClick" Content="刷新窗口"/>
-   <TextBlock x:Name="Summary" FontWeight="SemiBold" FontSize="14" Text="当前桌面"/>
+   <Button DockPanel.Dock="Right" x:Name="Stages" Padding="12,4" MinHeight="29" Margin="0,0,8,0" Click="StagesClick" Content="分步归位"/>
+   <TextBlock TextTrimming="CharacterEllipsis" x:Name="Summary" FontWeight="SemiBold" FontSize="14" Text="当前桌面"/>
   </DockPanel>
   <Border Grid.Row="2" Background="{DynamicResource Card}" CornerRadius="9" BorderBrush="{DynamicResource Border}" BorderThickness="1" Padding="5">
    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
@@ -55,11 +56,14 @@
      <CheckBox x:Name="Dark" Grid.Row="1" Grid.Column="2" Content="暗色模式" Style="{StaticResource Switch}" Click="PreferenceClick"/>
     </Grid>
     <TextBlock Margin="0,6,0,0" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource Dim}"
-      Text="切到所选桌面前后都会整理窗口，迟开的窗口继续在后台归位。"/>
+      Text="后台等待只限制发现新窗口的时间。分步归位完成后才会自动退出。"/>
    </StackPanel>
   </Border>
-  <TextBlock x:Name="Status" Grid.Row="4" TextWrapping="Wrap" Foreground="{DynamicResource Dim}" Margin="1,12,1,12"
+  <DockPanel Grid.Row="4">
+   <Button DockPanel.Dock="Right" Visibility="Collapsed" x:Name="Finish" Content="结束等待并归位" Click="FinishClick" Margin="8,6,0,6"/>
+   <TextBlock x:Name="Status" TextWrapping="Wrap" Foreground="{DynamicResource Dim}" Margin="1,12,1,12"
              FontSize="12" MaxHeight="54"/>
+  </DockPanel>
   <DockPanel Grid.Row="5">
    <Button DockPanel.Dock="Right" x:Name="Save" Click="SaveClick" Content="保存当前布局"
            Background="{DynamicResource Primary}" BorderBrush="{DynamicResource Primary}" Foreground="{DynamicResource OnPrimary}"/>

@@ -21,11 +21,14 @@ internal static class Restore
         error is COMException or ShellNotReadyException or InvalidCastException;
 
     public static async Task<RestoreResult> Run(Layout layout, bool login, int targetDesktop,
-        Action<string>? trace = null)
+        Action<string>? trace = null, bool useStages = true, Func<bool>? finish = null)
     {
         LocalStore.Validate(layout);
         var startup = Stopwatch.StartNew();
         var batch = new LoginBatch(layout.Windows);
+        var active = new Dictionary<int, StageWait>();
+        var completed = new HashSet<int>();
+        Stage? Rule(int slot) => useStages ? layout.Windows[slot].Stage : null;
         using var arrival = login ? new WindowArrival() : null;
         bool switched;
         while (true)
@@ -37,7 +40,10 @@ internal static class Restore
                 // 第一轮只转移已有窗口。跳过启动画面，不等应用到齐，也不激活窗口。
                 var first = Assignment.Match(layout.Windows, Windows.Find(shell, batch.Wanted()), requireTitle: true);
                 foreach (var (slot, live) in first)
-                    MoveTo(shell, live, shell.Order[layout.Windows[slot].DeskIndex]);
+                {
+                    int desk = Rule(slot)?.Desktop - 1 ?? layout.Windows[slot].DeskIndex;
+                    MoveTo(shell, live, shell.Order[desk]);
+                }
                 trace?.Invoke($"切换前匹配 {first.Count}/{layout.Windows.Length} 个窗口，目标桌面 {targetDesktop}");
                 switched = await SwitchToDesktop(shell, targetDesktop);
                 if (!switched && login && startup.Elapsed.TotalSeconds < 30)
@@ -54,6 +60,7 @@ internal static class Restore
         // 切换后所有槽位重新匹配。后台等待从这里计时，Explorer 初始化不占用等待时间。
         var timer = Stopwatch.StartNew();
         int limit = login ? layout.WaitSeconds * 1000 : 1200;
+        bool closed = false;
         var lastStatus = new string?[layout.Windows.Length];
         void Report(int slot, string state)
         {
@@ -69,18 +76,58 @@ internal static class Restore
             {
                 var shell = new DesktopShell();
                 shell.EnsureCount(Math.Max(layout.Desktops.Length, targetDesktop));
-                bool final = timer.ElapsedMilliseconds >= limit;
+                bool skip = finish?.Invoke() == true;
+                bool final = skip || timer.ElapsedMilliseconds >= limit;
                 var destinations = ResolveDesktops(layout.Desktops, shell.Order);
                 batch.Recheck(timer.ElapsedMilliseconds, (slot, live) =>
                     shell.DesktopOf(live.Raw) == destinations[layout.Windows[slot].DeskIndex]);
 
                 var found = batch.Done.Count == layout.Windows.Length ? [] : Windows.Find(shell, batch.Wanted());
-                var next = batch.Select(found, timer.ElapsedMilliseconds, final);
+                foreach (var (slot, wait) in active.ToArray())
+                {
+                    if (Windows.Exists(wait.Window)) continue;
+                    active.Remove(slot);
+                    Report(slot, "等待中的窗口已关闭");
+                }
+                var next = batch.Select(found, timer.ElapsedMilliseconds, final, active);
+                if (closed) next = next.Where(p => active.ContainsKey(p.Key)).ToDictionary();
+                foreach (var (slot, live) in next.ToArray())
+                {
+                    if (skip)
+                    {
+                        active.Remove(slot);
+                        completed.Add(slot);
+                        continue;
+                    }
+                    if (Rule(slot) is not { } rule || completed.Contains(slot)) continue;
+                    long now = timer.ElapsedMilliseconds;
+                    if (!active.TryGetValue(slot, out var wait))
+                    {
+                        active[slot] = wait = new StageWait(rule, live, now);
+                        Report(slot, $"分步归位，先到桌面 {rule.Desktop}，等待{rule.Description}");
+                        if (login && rule.When == StageTrigger.Playback && MusicFloat.IsApple(live.Item.App.Process))
+                            _ = Task.Run(() => MusicFloat.Prepare(live));
+                    }
+                    var interim = shell.Order[rule.Desktop - 1];
+                    if (!wait.Arrived && shell.DesktopOf(live.Raw) != interim) MoveTo(shell, live, interim);
+                    string? reason = wait.Arrived || shell.DesktopOf(live.Raw) == interim ? wait.Check(now) :
+                        wait.ExpiredMove(now) ? "临时桌面移动失败" : null;
+                    if (reason == null)
+                    {
+                        next.Remove(slot);
+                        continue;
+                    }
+                    Report(slot, reason + "，开始最终归位");
+                    active.Remove(slot);
+                    completed.Add(slot);
+                }
+                closed |= final;
+                bool holding = active.Count > 0;
                 if (next.Count != 0)
                 {
                     var verified = new HashSet<int>();
                     var previous = shell.Current;
-                    await Arrange(shell, layout, next, verified, quick: true);
+                    await Arrange(shell, layout, next, verified, quick: !(final && next.Keys.Any(completed.Contains)));
                     var misplaced = next.Where(p => !verified.Contains(p.Key) &&
                         shell.DesktopOf(p.Value.Raw) != destinations[layout.Windows[p.Key].DeskIndex])
                         .Select(p => p.Key).ToHashSet();
@@ -104,7 +151,7 @@ internal static class Restore
                         switched = await SwitchToDesktop(shell, targetDesktop);
                 }
 
-                if (final || (batch.Done.Count == layout.Windows.Length && (!login || batch.Settled)))
+                if ((final && !holding) || (batch.Done.Count == layout.Windows.Length && (!login || batch.Settled)))
                 {
                     for (int i = 0; i < layout.Windows.Length; i++)
                     {
@@ -116,12 +163,13 @@ internal static class Restore
                     return new RestoreResult(layout.Windows.Length, batch.Done.Count, batch.Verified, switched, targetDesktop);
                 }
 
-                int interval = login && batch.Settled ? 450 : 180;
-                int delay = (int)Math.Clamp(limit - timer.ElapsedMilliseconds, 0, interval);
+                int interval = holding ? 220 : login && batch.Settled ? 450 : 180;
+                int delay = final && holding ? interval : (int)Math.Clamp(limit - timer.ElapsedMilliseconds, 0, interval);
                 if (arrival != null) await arrival.Wait(delay);
                 else await Task.Delay(delay);
             }
-            catch (Exception ex) when (CanRetry(ex, login, timer.Elapsed, layout.WaitSeconds))
+            catch (Exception ex) when (CanRetry(ex, login, timer.Elapsed, layout.WaitSeconds) ||
+                (active.Count > 0 && ex is COMException or ShellNotReadyException))
             {
                 await Task.Delay(200);
             }

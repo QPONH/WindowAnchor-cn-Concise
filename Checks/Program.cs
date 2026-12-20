@@ -24,6 +24,7 @@ internal static class Checks
     [STAThread]
     static int Main(string[] args)
     {
+        if (args.Contains("--stage-helper")) { Thread.Sleep(9000); return 0; }
         if (args.Contains("--forms"))
         {
             using var form = new TestForm { Text = "WA temporary check " + Environment.ProcessId };
@@ -67,6 +68,7 @@ internal static class Checks
                     Verify(verified.Order.IndexOf(verified.Current) == 1, "independent verification of desktop 2");
                 }
                 Unit();
+                if (args.Contains("--stage-live")) await StageLive();
                 if (args.Contains("--switch-live")) await SwitchLiveCheck();
                 if (args.Contains("--restart")) await RestartCheck();
                 if (args.Contains("--live")) await LiveCheck();
@@ -87,6 +89,32 @@ internal static class Checks
         Live Sample(int id, string title) => new Live(new ObservedWindow(id, (uint)id, 0, true, "class", title, null, "F", "editor", "", 0),
             new SavedWindow(new Identity("editor", "F", "class", "", title), 0, pos));
         var first = Sample(1, "A"); var second = Sample(2, "B");
+        Verify(MusicFloat.IsApple("AppleMusic") && MusicFloat.IsApple("Apple Music") &&
+            !MusicFloat.IsApple("AppleMusicOverlay") && !MusicFloat.IsApple("MusicFloat"), "only Apple Music");
+        Verify(AppleMusicQueue.Early(TimeSpan.FromSeconds(1), 10) &&
+            !AppleMusicQueue.Early(TimeSpan.FromSeconds(6), 10) &&
+            !AppleMusicQueue.Early(TimeSpan.FromSeconds(3), 5) &&
+            !AppleMusicQueue.Early(TimeSpan.Zero, 2), "only prepare queue early in a fresh launch");
+        var delay = new Stage(2, StageTrigger.Delay, 8);
+        var watch = new Stage(1, StageTrigger.Playback, 0);
+        Verify(delay.Valid(2) && !delay.Valid(1) && !(delay with { Seconds = 0 }).Valid(2), "desktop and duration limits");
+        Verify(watch.Valid(1) && !(watch with { When = StageTrigger.Exited }).Valid(1), "event options");
+        Verify(JsonSerializer.Deserialize<SavedWindow>(JsonSerializer.Serialize(first.Item with { Stage = delay }))?.Stage == delay, "save stage");
+        var timer = new StageWait(delay, first, 0);
+        Verify(timer.Update(2000, null) == null && timer.Update(9999, null) == null && timer.Update(10000, null) != null, "wait from arrival");
+        var play = new StageWait(watch, second, 0);
+        Verify(play.Update(0, false) == null && play.Update(200000, null) == null, "no implicit playback timeout");
+        Verify(play.Update(200100,true)==null && play.Update(200300,false)==null && play.Update(201200,true)==null &&
+            play.Update(202100,true)!=null, "stable playback");
+        var exit = new StageWait(new Stage(1,StageTrigger.Exited,0,"helper"),first,0);
+        Verify(exit.Update(0,false)==null && exit.Update(200,true)==null && exit.Update(600,null)==null &&
+            exit.Update(900,false)!=null, "must observe running before exit");
+        var start = new StageWait(new Stage(1,StageTrigger.Started,0,"helper"),first,0);
+        Verify(start.Update(10,true)!=null, "already running");
+        var timed = new StageWait(watch with { Seconds = 30 },first,0);
+        Verify(timed.Update(0,null)==null && timed.Update(30000,null)!=null, "explicit timeout");
+        var busyBatch = new LoginBatch([first.Item,second.Item]);
+        Verify(busyBatch.Select([],90000,true,new() { [0]=timer,[1]=play }).Count==2, "both staged windows retained after deadline");
         SavedWindow[] saved = [first.Item, second.Item];
         Verify(Assignment.Match(saved, []).Count == 0, "missing windows skipped");
         Verify(Assignment.Match([first.Item], [Sample(3, "changed")]).Count == 1, "unique application");
@@ -265,6 +293,49 @@ internal static class Checks
     }
 
     // 显式运行 --switch-live 才会暂时切换桌面。仅在已有三个桌面且当前为桌面 1 或 2 时运行。
+    static async Task StageLive()
+    {
+        var shell = new DesktopShell();
+        var original = shell.Current;
+        var desks = DesktopWindows.Read(shell).Desktops;
+        if (desks.Length < 3) throw new Exception("need three desktops");
+        var others = shell.Order.Where(id => id != original).Select(id => shell.Order.IndexOf(id)).ToArray();
+        using var early = StartFixture("--fixture");
+        using var late = StartFixture("--forms");
+        string helper = Path.Combine(AppContext.BaseDirectory, $"StageHelper{Environment.ProcessId}.exe");
+        try
+        {
+            var a = await Observe(shell, early);
+            var b = await Observe(shell, late);
+            int temp = others[0], end = others[1];
+            File.Copy(Path.Combine(AppContext.BaseDirectory,"Checks.exe"),helper);
+            using var proc = Process.Start(new ProcessStartInfo(helper,"--stage-helper"){UseShellExecute=false,CreateNoWindow=true})!;
+            var layout = new Layout(DateTime.Now,desks,[
+                a.Item with { DeskIndex=end,Stage=new Stage(temp+1,StageTrigger.Delay,6) },
+                b.Item with { DeskIndex=end,Stage=new Stage(temp+1,StageTrigger.Exited,13,Path.GetFileNameWithoutExtension(helper)) }
+            ],5);
+            var clock = Stopwatch.StartNew();
+            bool interim=false, separate=false, exited=false;
+            var result=await Restore.Run(layout,true,shell.Order.IndexOf(original)+1,msg=>{
+                Console.WriteLine($"{clock.Elapsed.TotalSeconds:F2} {msg}");
+                var one = shell.DesktopOf(a.Raw);
+                var two = shell.DesktopOf(b.Raw);
+                interim |= one==desks[temp].Id && two==desks[temp].Id;
+                separate |= one==desks[end].Id && two==desks[temp].Id && !proc.HasExited;
+                exited |= msg.Contains("进程已退出") && proc.HasExited;
+            });
+            Verify(interim && separate,"independent interim and final destinations");
+            Verify(exited && clock.ElapsedMilliseconds>=8900 && result.Verified==2,"wait for process exit past discovery cutoff");
+            Verify(shell.Current==original && shell.DesktopOf(b.Raw)==desks[end].Id,"stages finish without switching active desktop");
+        }
+        finally
+        {
+            if (!early.HasExited) early.CloseMainWindow();
+            if (!late.HasExited) late.CloseMainWindow();
+            if (File.Exists(helper)) File.Delete(helper);
+        }
+    }
+
     static async Task SwitchLiveCheck()
     {
         var shell = new DesktopShell();

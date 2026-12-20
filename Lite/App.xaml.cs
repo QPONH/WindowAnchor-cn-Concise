@@ -13,6 +13,9 @@ public partial class App : Application
     private Tray? tray;
     private MainWindow? editor;
     private bool working;
+    private bool finish;
+    internal bool CanFinish { get; private set; }
+    internal void FinishWaiting() { finish = true; CanFinish = false; }
     private string? notice;
     internal Preferences Options { get; private set; } = new();
 
@@ -118,6 +121,8 @@ public partial class App : Application
     {
         if (working) return;
         working = true;
+        finish = false;
+        CanFinish = (login || exitAfter) && layout.Windows.Any(w => w.Stage != null);
         notice = $"正在整理窗口，切到桌面 {Options.StartupDesktop} 前后都会归位。";
         editor?.DisplayState(true, notice);
         tray?.Busy(true);
@@ -125,7 +130,15 @@ public partial class App : Application
         try
         {
             var result = await Restore.Run(layout, login, Options.StartupDesktop,
-                message => LocalStore.StartupTrace(message, login));
+                message =>
+                {
+                    LocalStore.StartupTrace(message, login);
+                    if (message.Contains("分步归位") || message.Contains("最终归位"))
+                    {
+                        notice = message;
+                        editor?.DisplayState(true, message);
+                    }
+                }, useStages: login || exitAfter, finish: () => finish);
             notice = result.ToString();
             exit = exitAfter && Options.ShouldExit(result.Switched);
         }
@@ -135,6 +148,7 @@ public partial class App : Application
             LocalStore.StartupTrace(notice!, login);
             LocalStore.Report(notice!);
             working = false;
+            CanFinish = false;
             tray?.Busy(false);
         }
         if (exit) { Shutdown(); return; }

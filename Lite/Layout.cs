@@ -9,7 +9,7 @@ internal record Desk(Guid Id, string Name);
 internal record Area(string Device, int X, int Y, int Width, int Height);
 internal record Placement(int X, int Y, int Width, int Height, int Show, bool RestoreMaximized, Area Screen);
 internal record Identity(string Process, string File, string Class, string AppId, string Title);
-internal record SavedWindow(Identity App, int DeskIndex, Placement Position);
+internal record SavedWindow(Identity App, int DeskIndex, Placement Position, Stage? Stage = null);
 internal record Live(ObservedWindow Raw, SavedWindow Item);
 internal record Layout(DateTime SavedAt, Desk[] Desktops, SavedWindow[] Windows, int WaitSeconds);
 internal record Capture(Desk[] Desktops, Live[] Windows);
@@ -73,7 +73,7 @@ internal static class LocalStore
             l.WaitSeconds is < 5 or > 180 ||
             l.Desktops.Any(d => d == null || d.Id == Guid.Empty) ||
             l.Desktops.Select(d => d.Id).Distinct().Count() != l.Desktops.Length ||
-            l.Windows.Any(w => w?.App == null || w.DeskIndex < 0 || w.DeskIndex >= l.Desktops.Length ||
+            l.Windows.Any(w => w?.App == null || w.Stage?.Valid(l.Desktops.Length) == false || w.DeskIndex < 0 || w.DeskIndex >= l.Desktops.Length ||
                 string.IsNullOrWhiteSpace(w.App.Process) || string.IsNullOrWhiteSpace(w.App.Title) ||
                 w.App.File == null || w.App.Class == null || w.App.AppId == null ||
                 w.Position is not

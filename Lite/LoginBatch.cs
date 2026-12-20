@@ -14,9 +14,15 @@ internal sealed class LoginBatch(SavedWindow[] saved)
     internal HashSet<string> Wanted() => saved.Where((_, slot) => !Done.ContainsKey(slot))
         .Select(w => w.App.Process).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-    internal Dictionary<int, Live> Select(Live[] windows, long elapsedMs, bool final)
+    internal Dictionary<int, Live> Select(Live[] windows, long elapsedMs, bool final,
+        Dictionary<int, StageWait>? active = null)
     {
-        var matches = Assignment.Match(saved, windows, Done);
+        var reserved = new Dictionary<int, Live>(Done);
+        if (active != null)
+            foreach (var (slot, wait) in active) reserved[slot] = wait.Window;
+        var matches = Assignment.Match(saved, windows, reserved);
+        if (active != null)
+            foreach (var (slot, wait) in active) matches[slot] = wait.Window;
         foreach (int key in pending.Keys.Except(matches.Keys).ToArray()) pending.Remove(key);
         foreach (var (slot, live) in matches.ToArray())
         {
